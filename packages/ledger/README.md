@@ -18,11 +18,12 @@ owns the database, so the honest claim is tamper **evident**, not tamper proof.
 
 ## Known limitation of the dev tier
 
-The JSONL store is single writer per workspace file. Two proxy processes on one
-workspace need the Postgres tier. Concurrent appends from one process can fork
-the chain; `verify` catches the fork and names the entry where the links
-diverge, so the failure is detectable, not silent. The Postgres store closes
-this with a per workspace advisory lock at WP-06.
+The JSONL store serializes appends to one workspace file across store objects
+created from the same loaded module instance. Two worker isolates or processes
+sharing a workspace need the Postgres tier; no cross-process claim protects
+their read/append ordering. `verify` catches a fork and names the entry where
+the links diverge, so the failure is detectable, not silent. The Postgres store
+closes the multi-process gap with a per workspace advisory lock at WP-06.
 
 ## Must never import
 

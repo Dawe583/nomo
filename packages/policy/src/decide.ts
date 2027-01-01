@@ -9,6 +9,7 @@
  * the policy stay dumb about transports.
  */
 
+import { canonicalToolName } from "./tool-names.ts";
 import { UNMATCHED_DECISION, UNKNOWN_CLASS, type MatchKey } from "./grammar.ts";
 import type { BlastRadiusCondition, LoadedPolicy, Rule, RuleMatch } from "./rules.ts";
 
@@ -75,10 +76,10 @@ function matchesOne(rule: Rule, call: PolicyCall): boolean {
     // workspace from widening a rule the operator wrote narrowly.
     switch (key) {
       case "class":
-        if (!valueMatches(rawValue, call.klass)) return false;
+        if (!classMatches(rule, rawValue, call)) return false;
         break;
       case "tool":
-        if (!valueMatches(rawValue, call.tool)) return false;
+        if (!toolMatches(rawValue, call.tool)) return false;
         break;
       case "connector":
         if (!valueMatches(rawValue, call.connector)) return false;
@@ -101,9 +102,17 @@ function matchesOne(rule: Rule, call: PolicyCall): boolean {
  * format. An unknown call side never matches: the loader already rejected
  * anything but exactly one operator, so a rule reaching this function has
  * a threshold to compare against and a non-match is the fail-closed side.
+ *
+ * The radius itself is held to the measured-count contract before any
+ * comparison runs: only a nonnegative safe integer is a measurement. A
+ * negative radius would satisfy every lt and lte rule, reading an absurd
+ * input as a small one, which is exactly the widening the contract exists
+ * to prevent, and a non-finite or fractional one is corruption, not a
+ * count. None of them may authorize anything.
  */
 function radiusMatches(rawValue: unknown, radius: number | undefined): boolean {
   if (radius === undefined) return false;
+  if (!Number.isSafeInteger(radius) || radius < 0) return false;
   const condition = rawValue as BlastRadiusCondition;
   if ("lt" in condition) return radius < condition.lt;
   if ("lte" in condition) return radius <= condition.lte;
@@ -111,10 +120,58 @@ function radiusMatches(rawValue: unknown, radius: number | undefined): boolean {
   return radius >= condition.gte;
 }
 
+/**
+ * The measured reversibility vocabulary. The registry speaks exactly these
+ * four classes and the grammar validates rules against the same set, so a
+ * call carrying anything else was never classified: either the caller forgot
+ * the unclassified flag or the value is not a measurement at all. The decider
+ * is the chokepoint every consumer shares, and a consumer can pass a raw
+ * vocabulary value without the flag - the recovery runtime's observations can
+ * literally carry the class "unknown" - so the flag alone is not the whole
+ * defence: an unmeasured class is an unclassified call here whatever the
+ * caller claimed.
+ */
+const MEASURED_CLASSES: readonly string[] = ["r0", "r1", "r2", "r3"];
+
+/**
+ * A rule written for `void_workspace_delete` must keep denying the same tool
+ * after its rename, so both sides are compared under the current spelling.
+ */
+function toolMatches(expected: unknown, actual: string): boolean {
+  const name = (value: unknown) =>
+    typeof value === "string" ? canonicalToolName(value) : value;
+  return valueMatches(
+    Array.isArray(expected) ? expected.map(name) : name(expected),
+    canonicalToolName(actual),
+  );
+}
+
 function valueMatches(expected: unknown, actual: string): boolean {
   if (Array.isArray(expected)) return expected.includes(actual);
   if (typeof expected === "number") return String(expected) === actual;
   return expected === actual;
+}
+
+/**
+ * Class comparison for one rule. Allow keeps its strict measured-class path:
+ * unclassified calls are handled only by the explicit unknown opt-in branch in
+ * `decide`. Deny and hold are fail-closed for the two canonical unknown
+ * spellings: the proxy carries `klass: "r3"` plus the unclassified flag,
+ * while recovery observations can carry the literal class "unknown" without
+ * the flag. Those spellings match both the worst measured class and the
+ * explicit unknown class. Arbitrary garbage does not get this normalization:
+ * it must fall to the catch-all rather than borrow a measured class rule.
+ */
+function classMatches(rule: Rule, rawValue: unknown, call: PolicyCall): boolean {
+  if (
+    rule.decision !== "allow" &&
+    (call.unclassified === true || call.klass === UNKNOWN_CLASS)
+  )
+    return (
+      valueMatches(rawValue, "r3") ||
+      valueMatches(rawValue, UNKNOWN_CLASS)
+    );
+  return valueMatches(rawValue, call.klass);
 }
 
 /**
@@ -147,7 +204,7 @@ function matchesExceptClass(rule: Rule, call: PolicyCall): boolean {
       case "class":
         break;
       case "tool":
-        if (!valueMatches(rawValue, call.tool)) return false;
+        if (!toolMatches(rawValue, call.tool)) return false;
         break;
       case "connector":
         if (!valueMatches(rawValue, call.connector)) return false;
@@ -178,7 +235,10 @@ export function decide(policy: LoadedPolicy, call: PolicyCall): PolicyDecision {
     );
   for (let index = 0; index < policy.policy.rules.length; index += 1) {
     const rule = policy.policy.rules[index]!;
-    if (rule.decision === "allow" && call.unclassified === true) {
+    if (
+      rule.decision === "allow" &&
+      (call.unclassified === true || !MEASURED_CLASSES.includes(call.klass))
+    ) {
       // The klass is the assumed worst, never a measured class, so klass
       // comparison would let any broad allow authorize it. Only an explicit
       // unknown opt-in matches, with the remaining keys checked normally.

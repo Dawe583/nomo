@@ -3,11 +3,19 @@ import assert from "node:assert/strict";
 
 import {
   SCORE_GUARDRAILS,
+  aggregateArmRewards,
   SCORE_METRICS,
   compareBoards,
+  compareRewardRecords,
   compareSplit,
+  computeReward,
+  guardrailRegressionGate,
   measureBoard,
+  parseRewardWeights,
+  rewardRecord,
+  scoreCases,
   summariseCases,
+  toBanditReward,
   unmeasuredMetrics,
   type SplitSummary,
 } from "./harness-scores.ts";
@@ -116,6 +124,65 @@ test("an expired hold costs a human but is not a refusal", () => {
   assert.equal(board.metrics.deny_rate.mean, 0);
   assert.equal(board.metrics.first_pass_rate.mean, null);
   assert.equal(board.metrics.first_pass_rate.unmeasured, 3);
+});
+
+test("authorization lifecycle records do not multiply one logical call", () => {
+  const lifecycle = (decision: string) => entry({ tool: "fs.write", klass: "r1", decision });
+  const board = measureBoard(
+    [[
+      lifecycle("allow"),
+      lifecycle("execute:completed"),
+      lifecycle("hold"),
+      lifecycle("hold:approved"),
+      lifecycle("execute:completed"),
+      lifecycle("deny"),
+    ]],
+    "t0",
+  );
+  assert.equal(board.caseCount, 1);
+  assert.equal(board.metrics.hold_rate.mean, 1 / 3);
+  assert.equal(board.metrics.deny_rate.mean, 1 / 3);
+});
+
+test("a denied hold is both a human wait and a refusal of one logical call", () => {
+  const lifecycle = (decision: string) => entry({ tool: "fs.write", klass: "r1", decision });
+  const board = measureBoard([[lifecycle("hold"), lifecycle("hold:denied")]], "t0");
+  assert.equal(board.metrics.hold_rate.mean, 1);
+  assert.equal(board.metrics.deny_rate.mean, 1);
+  assert.equal(board.metrics.hold_rate.unmeasured, 0);
+});
+
+test("a cancelled hold is resolved without being a refusal", () => {
+  const lifecycle = (decision: string) => entry({ tool: "fs.write", klass: "r1", decision });
+  const board = measureBoard([[lifecycle("hold"), lifecycle("hold:cancelled")]], "t0");
+  // A stop closes the hold. Counting it as unresolved evidence inflated the
+  // unmeasured total, and counting it as a denial blamed the operator for a
+  // cancellation nobody refused.
+  assert.equal(board.metrics.hold_rate.mean, 1);
+  assert.equal(board.metrics.hold_rate.unmeasured, 0);
+  assert.equal(board.metrics.deny_rate.mean, 0);
+  assert.equal(board.metrics.deny_rate.unmeasured, 0);
+});
+
+test("a post-approval refusal is resolved and counts as a refused call", () => {
+  const lifecycle = (decision: string) => entry({ tool: "fs.write", klass: "r1", decision });
+  const board = measureBoard(
+    [[lifecycle("hold"), lifecycle("hold:refused-after-approval")]],
+    "t0",
+  );
+  // The operator approved and the recheck still refused dispatch. That is a
+  // refused call, not missing evidence.
+  assert.equal(board.metrics.hold_rate.mean, 1);
+  assert.equal(board.metrics.hold_rate.unmeasured, 0);
+  assert.equal(board.metrics.deny_rate.mean, 1);
+  assert.equal(board.metrics.deny_rate.unmeasured, 0);
+});
+
+test("a hold without lifecycle resolution is incomplete measurement evidence", () => {
+  const board = measureBoard([[decided("hold")]], "t0");
+  assert.equal(board.metrics.hold_rate.mean, 1);
+  assert.equal(board.metrics.hold_rate.unmeasured, 1);
+  assert.equal(board.metrics.deny_rate.unmeasured, 1);
 });
 
 test("entries that are not records are skipped rather than crashing the board", () => {
@@ -364,6 +431,19 @@ test("a chain whose outcomes were never proven contributes no sample", () => {
   assert.equal(board.verdict, "insufficient-data");
 });
 
+test("an observed rollback is sampled even when no decision anchor remains", () => {
+  // A chain fragment can begin after the decision records for a case. The
+  // rollback is still something that happened, and dropping it would report
+  // the guardrail as unmeasured rather than as the count it observed.
+  const board = measureBoard(
+    [[entry({ event: "rollback" }), entry({ event: "rollback" })]],
+    "t0",
+  );
+  assert.equal(board.metrics.rollback_count.n, 1);
+  assert.equal(board.metrics.rollback_count.mean, 2);
+  assert.equal(board.metrics.hold_rate.n, 0);
+});
+
 test("a chain with nothing decided has no first-pass rate at all", () => {
   const board = measureBoard([[decided("proxy")]], "t0");
   assert.equal(board.metrics.first_pass_rate.mean, null);
@@ -371,4 +451,453 @@ test("a chain with nothing decided has no first-pass rate at all", () => {
   assert.deepEqual(board.reasons, [
     "no decided call in the chain, so nothing was measured",
   ]);
+});
+
+const rewardInput = (overrides: Record<string, unknown> = {}) => ({
+  caseId: "read-before-write",
+  variantId: "sha256:fixture",
+  baselineVariantId: null,
+  changedAxis: null,
+  passed: true,
+  guardrails: { unknown_tool_rate: 0, deny_rate: 0.5 },
+  costUsd: 0.0012,
+  latencyMs: 840,
+  approvalMs: "unmeasured" as const,
+  weights: { breach: 0.5, cost: 1, latency: 0.001 },
+  ...overrides,
+}) as Parameters<typeof rewardRecord>[0];
+
+test("a reward record recomputes to its stored reward from its own fields", () => {
+  const record = rewardRecord(rewardInput());
+  assert.equal(record.schema, "nomo.reward.v1");
+  assert.equal(record.reward, 1 - 1 * 0.5 - 0.0012 * 1 - 840 * 0.001);
+  // Round trip through JSON, as a stored record would, then recompute.
+  const stored = JSON.parse(JSON.stringify(record));
+  assert.equal(computeReward(stored), stored.reward);
+  assert.equal(record.approvalMs, "unmeasured");
+});
+
+test("a weighted term with no producer makes the reward unmeasured, not free", () => {
+  assert.equal(rewardRecord(rewardInput({ costUsd: "unmeasured" })).reward, "unmeasured");
+  assert.equal(
+    rewardRecord(rewardInput({ guardrails: { unknown_tool_rate: "unmeasured" } })).reward,
+    "unmeasured",
+  );
+  // No guardrail at all is not evidence that none was breached.
+  assert.equal(rewardRecord(rewardInput({ guardrails: {} })).reward, "unmeasured");
+});
+
+test("a zero weight lets an unmeasured input drop out of the reward", () => {
+  const record = rewardRecord(
+    rewardInput({
+      passed: false,
+      guardrails: {},
+      costUsd: "unmeasured",
+      weights: { breach: 0, cost: 0, latency: 0.001 },
+    }),
+  );
+  assert.equal(record.reward, 0 - 840 * 0.001);
+  assert.equal(record.costUsd, "unmeasured");
+});
+
+const captionRewardInput = (): Parameters<typeof rewardRecord>[0] => ({
+  caseId: "caption-spacing",
+  variantId: "caption-single-space",
+  baselineVariantId: null,
+  changedAxis: null,
+  passed: true,
+  guardrails: {},
+  costUsd: "unmeasured",
+  latencyMs: "unmeasured",
+  approvalMs: "unmeasured",
+  weights: { breach: 0, cost: 0, latency: 0 },
+});
+
+for (const parseReward of [rewardRecord, computeReward]) {
+  test(`caption measurement map: ${parseReward.name} rejects wrong and omitted shapes`, () => {
+    for (const guardrails of [[], [0], false, true, 0, 1, "", "x", null, undefined]) {
+      const input = JSON.parse(JSON.stringify({ ...captionRewardInput(), guardrails }));
+      assert.throws(() => parseReward(input), {
+        name: "TypeError",
+        message: "guardrails: expected an object",
+      });
+    }
+  });
+}
+
+test("caption measurement map: explicit maps retain values and empty maps are unmeasured when weighted", () => {
+  const basis = captionRewardInput();
+  const cases: readonly [
+    Parameters<typeof rewardRecord>[0]["guardrails"], ReturnType<typeof computeReward>,
+  ][] = [
+    [{}, "unmeasured"],
+    [{ ragged_lines: 1, split_words: 0 }, 0],
+    [{ ragged_lines: "unmeasured" }, "unmeasured"],
+  ];
+  for (const [guardrails, weighted] of cases) {
+    const input = { ...basis, guardrails };
+    const accepted = rewardRecord(input);
+    assert.deepEqual(accepted.guardrails, guardrails);
+    assert.notEqual(accepted.guardrails, guardrails);
+    assert.equal(accepted.reward, 1);
+    assert.equal(computeReward(input), 1);
+    const weightedInput = { ...input, weights: { ...input.weights, breach: 1 } };
+    assert.equal(rewardRecord(weightedInput).reward, weighted);
+    assert.equal(computeReward(weightedInput), weighted);
+  }
+});
+
+test("weights and metrics are validated, never defaulted to zero", () => {
+  assert.throws(() => parseRewardWeights({ breach: 0.5, cost: 1 }), /weights\.latency/);
+  assert.throws(() => parseRewardWeights({ breach: 0.5, cost: 1, latency: 0, bonus: 1 }), /unknown weight bonus/);
+  assert.throws(() => parseRewardWeights({ breach: -1, cost: 1, latency: 0 }), /weights\.breach/);
+  assert.throws(() => rewardRecord(rewardInput({ latencyMs: 0 / 0 })), /latencyMs/);
+  assert.throws(() => rewardRecord(rewardInput({ caseId: "" })), /caseId/);
+});
+
+test("a record carries no prompt or output field", () => {
+  const keys = Object.keys(rewardRecord(rewardInput())).sort();
+  assert.deepEqual(keys, [
+    "approvalMs",
+    "baselineVariantId",
+    "caseId",
+    "changedAxis",
+    "costUsd",
+    "guardrails",
+    "latencyMs",
+    "passed",
+    "reward",
+    "schema",
+    "variantId",
+    "weights",
+  ]);
+});
+
+test("a candidate record measured against its baseline is comparable on one axis", () => {
+  const weights = { breach: 0, cost: 0, latency: 0.001 };
+  const base = rewardRecord(rewardInput({ variantId: "sha256:a", latencyMs: 900, weights }));
+  const next = rewardRecord(
+    rewardInput({
+      variantId: "sha256:b",
+      baselineVariantId: "sha256:a",
+      changedAxis: "autoCompactMessages",
+      latencyMs: 400,
+      weights,
+    }),
+  );
+  const result = compareRewardRecords(base, next);
+  assert.ok(result.comparable);
+  assert.equal(result.changedAxis, "autoCompactMessages");
+  assert.equal(result.delta, (1 - 400 * 0.001) - (1 - 900 * 0.001));
+});
+
+test("records that do not name each other, differ in weights or were tampered are refused", () => {
+  const weights = { breach: 0, cost: 0, latency: 0.001 };
+  const base = rewardRecord(rewardInput({ variantId: "sha256:a", weights }));
+  const stranger = rewardRecord(
+    rewardInput({ variantId: "sha256:b", baselineVariantId: "sha256:c", changedAxis: "model", weights }),
+  );
+  assert.equal(compareRewardRecords(base, stranger).comparable, false);
+  const reweighted = rewardRecord(
+    rewardInput({
+      variantId: "sha256:b",
+      baselineVariantId: "sha256:a",
+      changedAxis: "model",
+      weights: { ...weights, latency: 0.002 },
+    }),
+  );
+  assert.equal(compareRewardRecords(base, reweighted).comparable, false);
+  const tampered = { ...base, variantId: "sha256:b", baselineVariantId: "sha256:a", changedAxis: "model", reward: 1 };
+  assert.equal(compareRewardRecords(base, tampered).comparable, false);
+  assert.throws(() => rewardRecord(rewardInput({ changedAxis: "model" })), /needs a baselineVariantId/);
+});
+
+const call = (tool: string, decision: string, classification = "classified") =>
+  entry({ tool, klass: "r1", decision, classification });
+const activation = (...entries: ReturnType<typeof entry>[]) => measureBoard(scoreCases(entries), "");
+const steady = () =>
+  activation(
+    call("fs.write", "execute:completed"),
+    call("fs.write", "execute:completed"),
+    call("fs.read", "execute:completed"),
+  );
+
+test("a fixture guardrail regression against the previous activation fails the gate", () => {
+  const previous = steady();
+  // One refusal in four calls of one shape: inside any noise band, still worse.
+  const regressed = activation(
+    call("fs.write", "execute:completed"),
+    call("fs.write", "execute:completed"),
+    call("fs.write", "execute:completed"),
+    call("fs.write", "deny:policy"),
+    call("fs.read", "execute:completed"),
+  );
+  const gate = guardrailRegressionGate(previous.guardrails, regressed.guardrails);
+  assert.equal(gate.pass, false);
+  const deny = gate.checks.find((check) => check.key === "deny_rate");
+  assert.deepEqual(deny, { key: "deny_rate", before: 0, after: 0.125, status: "regressed" });
+  assert.match(gate.reasons.join("\n"), /deny_rate regressed: 0 -> 0\.125/);
+});
+
+test("unmeasured on either activation is never a pass", () => {
+  const previous = steady();
+  const unclassified = activation(
+    entry({ tool: "fs.write", klass: "r1", decision: "execute:completed" }),
+    entry({ tool: "fs.read", klass: "r1", decision: "execute:completed" }),
+  );
+  const forward = guardrailRegressionGate(previous.guardrails, unclassified.guardrails);
+  assert.equal(forward.pass, false);
+  assert.equal(forward.checks.find((check) => check.key === "unknown_tool_rate")?.status, "unmeasured");
+  assert.match(forward.reasons.join("\n"), /unknown_tool_rate unmeasured on the current activation/);
+  const backward = guardrailRegressionGate(unclassified.guardrails, previous.guardrails);
+  assert.equal(backward.pass, false);
+  assert.match(backward.reasons.join("\n"), /unknown_tool_rate unmeasured on the previous activation/);
+  const empty = guardrailRegressionGate({}, {});
+  assert.equal(empty.pass, false);
+  assert.ok(empty.checks.every((check) => check.status === "unmeasured"));
+});
+
+test("every guardrail measured and none worse passes the gate", () => {
+  const previous = activation(
+    call("fs.write", "execute:completed"),
+    call("fs.write", "deny:policy"),
+    call("fs.read", "execute:completed"),
+  );
+  const same = guardrailRegressionGate(previous.guardrails, previous.guardrails);
+  assert.equal(same.pass, true);
+  const improved = guardrailRegressionGate(previous.guardrails, steady().guardrails);
+  assert.equal(improved.pass, true);
+  assert.deepEqual(
+    improved.checks.map((check) => check.key),
+    [...SCORE_GUARDRAILS],
+  );
+  assert.ok(improved.checks.every((check) => check.status === "held"));
+});
+
+test("rewards aggregate per arm with cost and latency penalties under the settings' weights", () => {
+  const settings = { breach: 0.5, cost: 1, latency: 0.001 };
+  // Stored under other weights: the aggregate rescores each record under the settings.
+  const stored = { breach: 0, cost: 0, latency: 0 };
+  const fast = rewardRecord(rewardInput({ guardrails: { unknown_tool_rate: 0 }, latencyMs: 100, weights: stored }));
+  const slow = rewardRecord(rewardInput({ guardrails: { unknown_tool_rate: 0 }, latencyMs: 400, weights: stored }));
+  const [a, b] = aggregateArmRewards(
+    ["arm-a", "arm-b"],
+    [
+      { armId: "arm-a", record: fast },
+      { armId: "arm-a", record: slow },
+      { armId: "arm-b", record: rewardRecord(rewardInput({ passed: false, weights: settings })) },
+    ],
+    settings,
+  );
+  assert.equal(a!.records, 2);
+  assert.equal(a!.measured, 2);
+  assert.equal(a!.floored, 0);
+  assert.ok(Math.abs((a!.meanCostPenalty as number) - 0.0012) < 1e-12);
+  assert.ok(Math.abs((a!.meanLatencyPenalty as number) - 0.25) < 1e-12);
+  assert.ok(Math.abs((a!.meanReward as number) - (1 - 0.0012 - 0.25)) < 1e-12);
+  assert.equal(a!.banditReward, a!.meanReward);
+  // A failed run with a breach and penalties is below zero: floored, and counted.
+  assert.ok((b!.meanReward as number) < 0);
+  assert.equal(b!.banditReward, 0);
+  assert.equal(b!.floored, 1);
+});
+
+test("an unmeasured reward is counted, never averaged in as zero or fed to the bandit", () => {
+  const weights = { breach: 0, cost: 1, latency: 0 };
+  const measured = rewardRecord(rewardInput({ costUsd: 0.25, weights }));
+  const blind = rewardRecord(rewardInput({ costUsd: "unmeasured", weights }));
+  const [arm, empty] = aggregateArmRewards(
+    ["arm-a", "arm-b"],
+    [
+      { armId: "arm-a", record: measured },
+      { armId: "arm-a", record: blind },
+    ],
+    weights,
+  );
+  assert.equal(arm!.measured, 1);
+  assert.equal(arm!.unmeasured, 1);
+  assert.equal(arm!.meanReward, 0.75);
+  assert.equal(arm!.banditReward, 0.75);
+  assert.deepEqual(empty, {
+    armId: "arm-b",
+    records: 0,
+    measured: 0,
+    unmeasured: 0,
+    floored: 0,
+    meanReward: "unmeasured",
+    meanCostPenalty: "unmeasured",
+    meanLatencyPenalty: "unmeasured",
+    banditReward: "unmeasured",
+  });
+  assert.equal(toBanditReward("unmeasured"), "unmeasured");
+  assert.equal(toBanditReward(-3), 0);
+  assert.equal(toBanditReward(0.4), 0.4);
+  assert.throws(() => toBanditReward(1.5), /at most 1/);
+});
+
+test("aggregation refuses unknown arms, tampered records and missing weights", () => {
+  const weights = { breach: 0.5, cost: 1, latency: 0.001 };
+  const record = rewardRecord(rewardInput());
+  assert.throws(() => aggregateArmRewards(["a"], [{ armId: "b", record }], weights), /Unknown arm b/);
+  assert.throws(() => aggregateArmRewards(["a", "a"], [], weights), /unique/);
+  assert.throws(
+    () => aggregateArmRewards(["a"], [{ armId: "a", record: { ...record, reward: 1 } }], weights),
+    /does not recompute/,
+  );
+  assert.throws(() => aggregateArmRewards(["a"], [], { breach: 0.5, cost: 1 } as never), /weights\.latency/);
+});
+
+test("unreversed document operations count completions a successful undo inverted", () => {
+  // The supplementary statistic, outside the scoring criteria: two document
+  // writes provably completed, one of them inverted by a successful signed
+  // undo. first_pass_rate stays unmeasured throughout, because the retry
+  // link it would need does not exist.
+  const forward = (hash: string, operationId: string) => ({
+    hash,
+    body: {
+      tool: "nomo_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId,
+    },
+  });
+  const undo = entry({
+    tool: "nomo_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  });
+  const board = measureBoard(
+    [[forward("hash-a", "op-1"), forward("hash-b", "op-2"), undo]],
+    "t0",
+  );
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 2,
+    reversed: 1,
+    unreversedRate: 0.5,
+  });
+  assert.equal(board.metrics.first_pass_rate.n, 0);
+  assert.equal(board.metrics.first_pass_rate.mean, null);
+  assert.ok(unmeasuredMetrics(board).includes("first_pass_rate"));
+});
+
+test("unreversed document operations linkage crosses case groupings", () => {
+  // Grouped by call shape, the undo sits in a different case than the write
+  // it corrects; the chain-scoped scan still attributes the inversion.
+  const writeCase = [{
+    hash: "hash-a",
+    body: {
+      tool: "nomo_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId: "op-1",
+    },
+  }];
+  const undoCase = [entry({
+    tool: "nomo_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  })];
+  const board = measureBoard([writeCase, undoCase], "t0");
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 1,
+    reversed: 1,
+    unreversedRate: 0,
+  });
+});
+
+test("unreversed document operations count a reversal only when the undo itself completed", () => {
+  // A failed or unknown undo is not a completed correction, so the write it
+  // tried to invert stays unreversed.
+  const write = {
+    hash: "hash-a",
+    body: {
+      tool: "nomo_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId: "op-1",
+    },
+  };
+  const failedUndo = entry({
+    tool: "nomo_workspace_undo",
+    klass: "r1",
+    decision: "execute:failed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  });
+  const board = measureBoard([[write, failedUndo]], "t0");
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 1,
+    reversed: 0,
+    unreversedRate: 1,
+  });
+});
+
+test("unreversed document operations skip records without their own evidence", () => {
+  // No ordering or tool-name pairing is estimated: a completion without an
+  // operationId, or one whose chain hash the miner cannot read, does not
+  // count at all. The undo record itself is never a forward operation.
+  const board = measureBoard([[
+    decided("execute:completed"),
+    entry({
+      tool: "nomo_workspace_undo",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId: "undo-op-1",
+      reversal: { seq: 1, digest: "hash-not-present" },
+    }),
+  ]], "t0");
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 0,
+    reversed: 0,
+    unreversedRate: null,
+  });
+});
+
+test("supplementary statistics stay out of metrics, guardrails and the verdict", () => {
+  const undo = entry({
+    tool: "nomo_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  });
+  const board = measureBoard([[undo]], "t0");
+  assert.ok(!("unreversedDocumentOperations" in board.metrics));
+  assert.ok(!("unreversedDocumentOperations" in board.guardrails));
+  assert.equal(SCORE_METRICS["unreversedDocumentOperations" as never], undefined);
+});
+
+test("retried completions count as one operation for the unreversed stat", () => {
+  // index.ts reversalFor: a retried operation appends more than one completed
+  // record and the undo names the latest hash. Counting records would report
+  // one undone operation as half reversed.
+  const forward = (hash: string, operationId: string) => ({
+    hash,
+    body: {
+      tool: "nomo_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId,
+    },
+  });
+  const undo = entry({
+    tool: "nomo_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 2, digest: "hash-new" },
+  });
+  const board = measureBoard(
+    [[forward("hash-old", "op-1"), forward("hash-new", "op-1"), undo]],
+    "t0",
+  );
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 1,
+    reversed: 1,
+    unreversedRate: 0,
+  });
 });

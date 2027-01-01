@@ -10,7 +10,7 @@ import {
 
 /** The free model is named per origin, so the retry guard never has to guess
  * from a global default that no longer exists. */
-const freeModel = FREE_MODEL_BY_ORIGIN["https://api.tokenrouter.com"];
+const freeModel = FREE_MODEL_BY_ORIGIN["https://text.pollinations.ai"];
 
 async function workspace(t: test.TestContext, models: readonly string[] = []) {
   const { app } = await isolatedWorkbench(
@@ -128,7 +128,7 @@ test("the retry guard retries the free model and refuses every other model", asy
   }
   // A paid model, and a model the operator typed that is in no preset and no
   // table, are both dispatched once and never retried.
-  for (const model of ["z-ai/glm-5.3", "operator/typed-model"]) {
+  for (const model of ["paid/model", "operator/typed-model"]) {
     let calls = 0;
     const provider = new CompatibleProvider(
       { baseUrl: TOKENROUTER_URL, apiKey: "fixture-secret" },

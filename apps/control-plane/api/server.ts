@@ -3,9 +3,11 @@ import {
   filterRows,
   capabilities,
   activity,
+  PermissionModeBlockedError,
   serverPermissionMode,
   DEFAULT_HTTP_PERMISSION_MODE,
 } from "../../../packages/workbench/src/gui.ts";
+import { LOCAL_OPERATOR_IDENTITY } from "./local-approvals.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -15,11 +17,21 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { basename, extname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import {
+  basename,
+  extname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+} from "node:path";
 import { homedir } from "node:os";
 import { envValue } from "../../../packages/ledger/src/env-compat.ts";
 import { fileURLToPath } from "node:url";
 import {
+  harnessPresetName,
+  harnessPresetPatch,
   harnessSettingsView,
   harnessTextSettingsView,
 } from "../../../packages/workbench/src/harness-settings.ts";
@@ -28,6 +40,7 @@ import {
   measureBoard,
   compareBoards,
 } from "../../../packages/workbench/src/harness-scores.ts";
+import { evalCaseAttribution } from "../../../packages/workbench/src/harness-eval-tools.ts";
 
 import { runReplayCommand } from "../../../packages/cli/src/replay.ts";
 import type { ReplayCommandOptions } from "../../../packages/cli/src/replay.ts";
@@ -47,7 +60,10 @@ import {
 } from "../../../packages/ledger/src/feed.ts";
 import type { PublicKeyLookup } from "../../../packages/ledger/src/verify.ts";
 import type { AgentRunner } from "../../../packages/workbench/src/agent-runners/agent-runner.ts";
-import { Workbench } from "../../../packages/workbench/src/index.ts";
+import {
+  ProjectWorkspaceEvidenceError,
+  Workbench,
+} from "../../../packages/workbench/src/index.ts";
 import {
   isAllowedProjectWorkspacePath,
   ProjectWorkspaceConflictError,
@@ -67,6 +83,11 @@ import type {
   ProviderAdapterConfig,
   ProviderAuthProfile,
 } from "../../../packages/workbench/src/provider-adapters/types.ts";
+import {
+  parseReasoningControl,
+  ReasoningControlError,
+  type ReasoningControl,
+} from "../../../packages/workbench/src/provider-adapters/reasoning-control.ts";
 import {
   isStandardVertexOptions,
   standardVertexBaseUrl,
@@ -369,10 +390,10 @@ export function createControlPlaneServer(
   const fleetEventStore = options.fleetEvents ?? new FleetEventStore();
   const server = createServer((request, response) => {
     const parsedRequestUrl = parseRequestUrl(request);
-    const localOnlyRequest = parsedRequestUrl !== null && (
-      isProjectWorkspaceRoutePath(parsedRequestUrl.pathname) ||
-      SESSION_IMAGE_ROUTE.test(parsedRequestUrl.pathname)
-    );
+    const localOnlyRequest =
+      parsedRequestUrl !== null &&
+      (isProjectWorkspaceRoutePath(parsedRequestUrl.pathname) ||
+        SESSION_IMAGE_ROUTE.test(parsedRequestUrl.pathname));
     if (
       localOnlyRequest
         ? !isLocalRequest(request)
@@ -450,14 +471,8 @@ async function route(
   parsed: URL | null,
   options: RouteOptions,
 ): Promise<void> {
-  const desktopWebRoot = envValue(
-    options.env,
-    "NOMO_DESKTOP_WEB_ROOT",
-  );
-  const controlToken = envValue(
-    options.env,
-    "NOMO_CONTROL_TOKEN",
-  );
+  const desktopWebRoot = envValue(options.env, "NOMO_DESKTOP_WEB_ROOT");
+  const controlToken = envValue(options.env, "NOMO_CONTROL_TOKEN");
   if (parsed === null) return sendJson(response, 400, { error: "bad_url" });
 
   const query = parsed.searchParams,
@@ -470,7 +485,11 @@ async function route(
     }
     if (parsed.pathname === "/v1/models") {
       if (request.method !== "GET") {
-        const error = openAIError(405, "Method not allowed.", "method_not_allowed");
+        const error = openAIError(
+          405,
+          "Method not allowed.",
+          "method_not_allowed",
+        );
         return sendJson(response, error.status, error.body);
       }
       const state = await wb.providerState({ probeEnvironment: false });
@@ -482,7 +501,11 @@ async function route(
     }
     if (parsed.pathname === "/v1/chat/completions") {
       if (request.method !== "POST") {
-        const error = openAIError(405, "Method not allowed.", "method_not_allowed");
+        const error = openAIError(
+          405,
+          "Method not allowed.",
+          "method_not_allowed",
+        );
         return sendJson(response, error.status, error.body);
       }
       let rawBody: unknown;
@@ -495,7 +518,9 @@ async function route(
           tooLarge ? 413 : 400,
           openAIError(
             tooLarge ? 413 : 400,
-            tooLarge ? "The request body is too large." : "The request body is not valid JSON.",
+            tooLarge
+              ? "The request body is too large."
+              : "The request body is not valid JSON.",
             tooLarge ? "body_too_large" : "invalid_json",
             "invalid_request_error",
           ).body,
@@ -521,7 +546,8 @@ async function route(
           ).body,
         );
       const state = await wb.providerState({ probeEnvironment: false });
-      const model = parsedRequest.value.model ?? state.defaultModel ?? undefined;
+      const model =
+        parsedRequest.value.model ?? state.defaultModel ?? undefined;
       if (!model)
         return sendJson(
           response,
@@ -592,7 +618,11 @@ async function route(
         return sendJson(
           response,
           503,
-          openAIError(503, "The Workbench run could not start.", "run_not_started").body,
+          openAIError(
+            503,
+            "The Workbench run could not start.",
+            "run_not_started",
+          ).body,
         );
       }
       let completed;
@@ -640,22 +670,18 @@ async function route(
             event.payload?.source === "provider",
         );
       const usagePayload = usageEvent?.payload;
-      const usage = usagePayload &&
-          Number.isSafeInteger(usagePayload.prompt_tokens) &&
-          Number.isSafeInteger(usagePayload.completion_tokens) &&
-          Number.isSafeInteger(usagePayload.total_tokens)
-        ? {
-            prompt_tokens: usagePayload.prompt_tokens as number,
-            completion_tokens: usagePayload.completion_tokens as number,
-            total_tokens: usagePayload.total_tokens as number,
-          }
-        : undefined;
-      const completion = openAICompletion(
-        completed,
-        model,
-        content,
-        usage,
-      );
+      const usage =
+        usagePayload &&
+        Number.isSafeInteger(usagePayload.prompt_tokens) &&
+        Number.isSafeInteger(usagePayload.completion_tokens) &&
+        Number.isSafeInteger(usagePayload.total_tokens)
+          ? {
+              prompt_tokens: usagePayload.prompt_tokens as number,
+              completion_tokens: usagePayload.completion_tokens as number,
+              total_tokens: usagePayload.total_tokens as number,
+            }
+          : undefined;
+      const completion = openAICompletion(completed, model, content, usage);
       if (parsedRequest.value.stream) {
         response.writeHead(200, {
           "content-type": "text/event-stream",
@@ -664,56 +690,78 @@ async function route(
         });
         const id = completion.id;
         const created = completion.created;
-        response.write(`data: ${JSON.stringify({
-          id,
-          object: "chat.completion.chunk",
-          created,
-          model,
-          choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
-          ...(parsedRequest.value.includeUsage ? { usage: null } : {}),
-        })}\n\n`);
-        if (content)
-          response.write(`data: ${JSON.stringify({
+        response.write(
+          `data: ${JSON.stringify({
             id,
             object: "chat.completion.chunk",
             created,
             model,
-            choices: [{ index: 0, delta: { content }, finish_reason: null }],
+            choices: [
+              { index: 0, delta: { role: "assistant" }, finish_reason: null },
+            ],
             ...(parsedRequest.value.includeUsage ? { usage: null } : {}),
-          })}\n\n`);
-        response.write(`data: ${JSON.stringify({
-          id,
-          object: "chat.completion.chunk",
-          created,
-          model,
-          choices: [{ index: 0, delta: {}, finish_reason: completion.choices[0]!.finish_reason }],
-          ...(parsedRequest.value.includeUsage ? { usage: null } : {}),
-        })}\n\n`);
-        if (parsedRequest.value.includeUsage)
-          response.write(`data: ${JSON.stringify({
+          })}\n\n`,
+        );
+        if (content)
+          response.write(
+            `data: ${JSON.stringify({
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model,
+              choices: [{ index: 0, delta: { content }, finish_reason: null }],
+              ...(parsedRequest.value.includeUsage ? { usage: null } : {}),
+            })}\n\n`,
+          );
+        response.write(
+          `data: ${JSON.stringify({
             id,
             object: "chat.completion.chunk",
             created,
             model,
-            choices: [],
-            usage: completion.usage ?? null,
-          })}\n\n`);
+            choices: [
+              {
+                index: 0,
+                delta: {},
+                finish_reason: completion.choices[0]!.finish_reason,
+              },
+            ],
+            ...(parsedRequest.value.includeUsage ? { usage: null } : {}),
+          })}\n\n`,
+        );
+        if (parsedRequest.value.includeUsage)
+          response.write(
+            `data: ${JSON.stringify({
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model,
+              choices: [],
+              usage: completion.usage ?? null,
+            })}\n\n`,
+          );
         response.end("data: [DONE]\n\n");
         return;
       }
       return sendJson(response, 200, completion);
     }
     const desktop =
-      !!desktopWebRoot &&
-      !controlToken &&
-      isLocalRequest(request);
+      !!desktopWebRoot && !controlToken && isLocalRequest(request);
     if (parsed.pathname === "/api/capabilities" && request.method === "GET")
       return sendJson(response, 200, {
         ...capabilities(
           "local",
-          serverPermissionMode(envValue(options.env, "NOMO_PERMISSION_MODE") ?? DEFAULT_HTTP_PERMISSION_MODE),
+          // The Workbench is the authority, including an injected one whose
+          // mode was chosen by its constructor rather than this env var.
+          wb.permissionModeState(),
           wb.harnessSettings(),
+          wb.agents().hooksSupported,
         ),
+        // Additive and request-scoped: the project workspace routes accept
+        // only a loopback request, so this flag is the same predicate they
+        // apply. Cloud does not publish it at all. `projects` above stays the
+        // descriptive metadata capability it always was.
+        projectWorkspace: isLocalRequest(request),
         desktopSetup: desktop,
       });
     if (parsed.pathname === "/api/projects") {
@@ -774,8 +822,9 @@ async function route(
       }
       if (
         !jsonObject(body) ||
-        Object.keys(body).some((key) =>
-          !["runnerId", "task", "profileId", "runnerProfileId"].includes(key)
+        Object.keys(body).some(
+          (key) =>
+            !["runnerId", "task", "profileId", "runnerProfileId"].includes(key),
         ) ||
         !nonEmptyString(body.runnerId) ||
         body.runnerId.length > 256 ||
@@ -802,7 +851,9 @@ async function route(
           }),
         );
       } catch {
-        return sendJson(response, 409, { error: "agent_run_preview_unavailable" });
+        return sendJson(response, 409, {
+          error: "agent_run_preview_unavailable",
+        });
       }
     }
     if (parsed.pathname === "/api/agent-runs") {
@@ -897,6 +948,7 @@ async function route(
         return sendJson(response, 200, {
           settings,
           rows: harnessSettingsView(settings),
+          preset: harnessPresetName(settings),
         });
       }
       // A refused patch throws out of `harnessSettingsPatch`, and the shared
@@ -904,12 +956,32 @@ async function route(
       // for a refused one. An unknown limit must read as refused, not as a
       // silent no-op the operator would take for an applied change.
       if (request.method === "PATCH") {
-        const settings = wb.patchHarnessSettings(
-          (await readJsonBody(request)) as Record<string, unknown>,
-        );
+        const body = (await readJsonBody(request)) as Record<string, unknown>;
+        // A preset names a whole profile, so it is exclusive: mixing it with
+        // a single numeric limit would force the server to silently drop one
+        // of two stated intents. `harnessPresetPatch` refuses an unknown
+        // level by name, and that refusal rides the same shared catch.
+        let settings;
+        if (body !== null && typeof body === "object" && "preset" in body) {
+          const otherKeys = Object.keys(body).filter((key) => key !== "preset");
+          if (otherKeys.length > 0)
+            throw new Error(
+              `Preset cannot be combined with other settings (${otherKeys.join(", ")}). Patch preset on its own.`,
+            );
+          if (typeof body.preset !== "string")
+            throw new Error(
+              `Invalid preset: expected a string level, got ${typeof body.preset}.`,
+            );
+          settings = wb.patchHarnessSettings(
+            harnessPresetPatch(body.preset) as Record<string, unknown>,
+          );
+        } else {
+          settings = wb.patchHarnessSettings(body);
+        }
         return sendJson(response, 200, {
           settings,
           rows: harnessSettingsView(settings),
+          preset: harnessPresetName(settings),
         });
       }
     }
@@ -947,9 +1019,14 @@ async function route(
         // prompt, so the overview cannot leak one either.
         const events = options.fleetEvents.latest(5);
         const agentRun = data.runs[0];
+        // The same union the inbox shows: proxy file-broker holds plus this
+        // process's own. An unreadable queue is unknown, never zero.
+        const pendingApprovals = await readPendingApprovals(options.approvals)
+          .then((records) => records.filter((r) => r.status === "pending").length)
+          .catch(() => null);
         return sendJson(response, 200, {
           ...data.overview,
-          pendingApprovals: wb.pending().length,
+          pendingApprovals,
           documents: wb.documentsList().length,
           agentId: agentRun?.id,
           runState: agentRun?.state,
@@ -981,7 +1058,27 @@ async function route(
       request.method === "GET" &&
       query.get("history") === "true"
     ) {
-      const result = page(filterRows(wb.approvals(), query), query);
+      // `wb.approvals()` is the workbench's own record. A file-broker hold (the
+      // proxy's pending queue) never enters it, so a history read that served
+      // only the workbench list left the GUI inbox blind to a hold the
+      // terminal could already decide. Merge both, first record wins per
+      // `holdId`, then page and filter the union so the cursor and totals
+      // describe the list the operator actually sees.
+      const seen = new Set<string>();
+      const merged: Record<string, unknown>[] = [];
+      for (const record of [
+        ...wb.approvals(),
+        ...(await readPendingApprovals(options.approvals)).map(toApiApproval),
+      ]) {
+        const row = record as Record<string, unknown>;
+        const holdId = typeof row.holdId === "string" ? row.holdId : undefined;
+        if (holdId !== undefined) {
+          if (seen.has(holdId)) continue;
+          seen.add(holdId);
+        }
+        merged.push(row);
+      }
+      const result = page(filterRows(merged, query), query);
       return sendJson(response, 200, { ...result, approvals: result.items });
     }
     const recovery =
@@ -1030,7 +1127,8 @@ async function route(
       /^\/api\/sessions\/([a-f0-9-]+)\/harness\/entries$/.exec(parsed.pathname);
     if (harnessEntries) {
       const id = harnessEntries[1]!;
-      if (!wb.get(id)) return sendJson(response, 404, { message: "Session not found." });
+      if (!wb.get(id))
+        return sendJson(response, 404, { message: "Session not found." });
       if (request.method !== "GET")
         return sendJson(response, 405, { error: "method_not_allowed" });
       return sendJson(response, 200, {
@@ -1041,7 +1139,8 @@ async function route(
       /^\/api\/sessions\/([a-f0-9-]+)\/harness\/ratchet$/.exec(parsed.pathname);
     if (harnessRatchet) {
       const id = harnessRatchet[1]!;
-      if (!wb.get(id)) return sendJson(response, 404, { message: "Session not found." });
+      if (!wb.get(id))
+        return sendJson(response, 404, { message: "Session not found." });
       if (request.method !== "GET")
         return sendJson(response, 405, { error: "method_not_allowed" });
       const workspace = wb.get(id)!.workspace;
@@ -1082,7 +1181,10 @@ async function route(
         });
       }
       const baselineIndex = entries.indexOf(previous);
-      const before = measureBoard(scoreCases(entries.slice(0, baselineIndex)), now);
+      const before = measureBoard(
+        scoreCases(entries.slice(0, baselineIndex)),
+        now,
+      );
       const compared = compareBoards(before, after);
       return sendJson(response, 200, {
         baselineSeq: previous.seq,
@@ -1095,15 +1197,48 @@ async function route(
       });
     }
     const harnessProposals =
-      /^\/api\/sessions\/([a-f0-9-]+)\/harness\/proposals$/.exec(parsed.pathname);
+      /^\/api\/sessions\/([a-f0-9-]+)\/harness\/proposals$/.exec(
+        parsed.pathname,
+      );
     if (harnessProposals) {
       const id = harnessProposals[1]!;
-      if (!wb.get(id)) return sendJson(response, 404, { message: "Session not found." });
+      if (!wb.get(id))
+        return sendJson(response, 404, { message: "Session not found." });
       if (request.method !== "GET")
         return sendJson(response, 405, { error: "method_not_allowed" });
       return sendJson(response, 200, {
         proposals: await wb.pendingApprovalsFor(id),
       });
+    }
+    const harnessGlobal = parsed.pathname === "/api/harness/global";
+    if (harnessGlobal) {
+      if (request.method !== "GET")
+        return sendJson(response, 405, { error: "method_not_allowed" });
+      return sendJson(response, 200, {
+        entries: await wb.operatorHarnessEntries(),
+      });
+    }
+    const harnessPromotion =
+      /^\/api\/sessions\/([a-f0-9-]+)\/harness\/promotions\/([a-f0-9]{64})\/(promote|demote)$/.exec(
+        parsed.pathname,
+      );
+    if (harnessPromotion) {
+      const id = harnessPromotion[1]!,
+        digest = harnessPromotion[2]!,
+        action = harnessPromotion[3]!;
+      if (request.method !== "POST")
+        return sendJson(response, 405, { error: "method_not_allowed" });
+      if (action === "promote") {
+        if (!wb.get(id))
+          return sendJson(response, 404, { message: "Session not found." });
+        return sendJson(
+          response,
+          200,
+          await wb.promoteHarnessProposal(id, digest),
+        );
+      }
+      await wb.demoteHarnessPromotion(digest);
+      return sendJson(response, 200, { demoted: true, digest });
     }
     const harnessDecision =
       /^\/api\/sessions\/([a-f0-9-]+)\/harness\/proposals\/([a-f0-9]{64})\/(approve|reject|rollback)$/.exec(
@@ -1113,21 +1248,39 @@ async function route(
       const id = harnessDecision[1]!,
         digest = harnessDecision[2]!,
         action = harnessDecision[3]!;
-      if (!wb.get(id)) return sendJson(response, 404, { message: "Session not found." });
+      if (!wb.get(id))
+        return sendJson(response, 404, { message: "Session not found." });
       if (request.method !== "POST")
         return sendJson(response, 405, { error: "method_not_allowed" });
       if (action === "approve")
-        return sendJson(response, 200, await wb.approveHarnessProposal(id, digest));
+        return sendJson(
+          response,
+          200,
+          await wb.approveHarnessProposal(id, digest),
+        );
       // The rollback undoes an activation the operator already approved, so
       // it needs the same reach as the approval: a decision nobody can take
       // back from the surface they decided on is not reversible.
       if (action === "rollback")
-        return sendJson(response, 200, await wb.rollbackHarnessProposal(id, digest));
-      const body = await readJsonBody(request).catch(() => ({})) as {
+        return sendJson(
+          response,
+          200,
+          await wb.rollbackHarnessProposal(id, digest),
+        );
+      const body = (await readJsonBody(request).catch(() => ({}))) as {
         reason?: unknown;
       };
       // A rejection names its reason, because a rejection without one reads to
-      // the next reviewer as a decision with no argument behind it.
+      // the next reviewer as a decision with no argument behind it. The reason
+      // is written into the ledger verbatim, so it carries the same bound as
+      // an approval decision's reason: bounded length, no control text.
+      if (
+        body.reason !== undefined &&
+        (typeof body.reason !== "string" ||
+          body.reason.length > 2000 ||
+          hasControlText(body.reason, true))
+      )
+        return sendJson(response, 400, { error: "invalid_rejection_reason" });
       await wb.rejectHarnessProposal(
         id,
         digest,
@@ -1495,7 +1648,7 @@ async function route(
         });
       response.setHeader(
         "content-disposition",
-        'attachment; filename="void-ledger.json"',
+        'attachment; filename="nomo-ledger.json"',
       );
       // A bundle without the key that authenticated it is silently
       // unverifiable downstream, so the verification block travels with it.
@@ -1512,10 +1665,7 @@ async function route(
     if (request.method === "GET")
       return sendJson(response, 200, options.workbench.sessionPage(query));
     if (request.method === "POST") {
-      const body = (await readJsonBody(
-        request,
-        maxSessionBodyBytes,
-      )) as {
+      const body = (await readJsonBody(request, maxSessionBodyBytes)) as {
         prompt?: string;
         model?: string;
         project?: string;
@@ -1523,10 +1673,22 @@ async function route(
         background?: boolean;
         idempotencyKey?: string;
         images?: unknown;
+        harnessEval?: unknown;
+        reasoning?: unknown;
       } | null;
       const images = parseSessionImages(body?.images);
       if (images === null)
         return sendJson(response, 400, { error: "invalid_session_images" });
+      let reasoning: ReasoningControl | undefined;
+      try {
+        reasoning = parseReasoningControl(body?.reasoning);
+      } catch (error) {
+        return sendJson(response, 400, {
+          error: "invalid_reasoning",
+          message:
+            error instanceof Error ? error.message : "Invalid reasoning.",
+        });
+      }
       if (
         typeof body?.prompt !== "string" ||
         (body.model !== undefined && typeof body.model !== "string") ||
@@ -1535,6 +1697,15 @@ async function route(
         (body.background !== undefined && typeof body.background !== "boolean")
       )
         return sendJson(response, 400, { error: "invalid_session" });
+      let harnessEval;
+      try {
+        harnessEval =
+          body.harnessEval === undefined
+            ? undefined
+            : evalCaseAttribution(body.harnessEval);
+      } catch {
+        return sendJson(response, 400, { error: "invalid_session_eval" });
+      }
       try {
         const session = await options.workbench.start(
           body.prompt,
@@ -1544,6 +1715,9 @@ async function route(
           body.agent,
           body.background,
           images,
+          harnessEval,
+          undefined,
+          reasoning,
         );
         options.fleetEvents.record({
           kind: "run_started",
@@ -1553,6 +1727,13 @@ async function route(
         });
         return sendJson(response, 201, { session });
       } catch (error) {
+        if (error instanceof ReasoningControlError) {
+          return sendJson(response, 409, {
+            error: "reasoning_unsupported",
+            message: error.message,
+            support: error.support,
+          });
+        }
         return sendJson(response, 409, {
           error: "session_not_started",
           message:
@@ -1578,6 +1759,92 @@ async function route(
     response.end(image.bytes);
     return;
   }
+  // HP9: the operator's schedule table. Every route here is an operator door:
+  // no model tool reaches it, and `run-due` is the one route that starts work,
+  // through the same governed path a person's run uses.
+  if (parsed.pathname === "/api/schedules") {
+    if (request.method === "GET")
+      return sendJson(response, 200, { schedules: wb.listSchedules() });
+    if (request.method === "POST") {
+      try {
+        return sendJson(response, 201, {
+          schedule: wb.createSchedule(await readJsonBody(request)),
+        });
+      } catch (error) {
+        return sendRequestError(response, error, 400, {
+          error: "schedule_request_refused",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Schedule request refused.",
+        });
+      }
+    }
+  }
+  if (
+    request.method === "POST" &&
+    parsed.pathname === "/api/schedules/run-due"
+  ) {
+    try {
+      return sendJson(response, 200, { results: await wb.runDueSchedules() });
+    } catch (error) {
+      return sendRequestError(response, error, 400, {
+        error: "schedule_run_refused",
+        message:
+          error instanceof Error ? error.message : "Schedule run refused.",
+      });
+    }
+  }
+  const scheduleActionMatch =
+    /^\/api\/schedules\/([a-f0-9-]+)(?:\/(pause|resume))?$/.exec(
+      parsed.pathname,
+    );
+  if (scheduleActionMatch) {
+    const id = scheduleActionMatch[1]!;
+    const action = scheduleActionMatch[2];
+    if (!wb.listSchedules().some((schedule) => schedule.id === id))
+      return sendJson(response, 404, { error: "schedule_not_found" });
+    try {
+      if (request.method === "DELETE" && action === undefined)
+        return sendJson(response, 200, { deleted: wb.deleteSchedule(id) });
+      if (request.method === "POST" && action === "pause")
+        return sendJson(response, 200, { schedule: wb.pauseSchedule(id) });
+      if (request.method === "POST" && action === "resume")
+        return sendJson(response, 200, { schedule: wb.resumeSchedule(id) });
+    } catch (error) {
+      // A resume of finished work is a conflict with the record's own state,
+      // not a malformed request, so it answers 409 rather than 400.
+      return sendRequestError(response, error, 409, {
+        error: "schedule_request_refused",
+        message:
+          error instanceof Error ? error.message : "Schedule request refused.",
+      });
+    }
+  }
+  const goalMatch = /^\/api\/sessions\/([a-f0-9-]+)\/goal$/.exec(
+    parsed.pathname,
+  );
+  if (goalMatch) {
+    const id = goalMatch[1]!;
+    if (!wb.get(id))
+      return sendJson(response, 404, { message: "Session not found." });
+    try {
+      if (request.method === "GET")
+        return sendJson(response, 200, { goal: wb.getGoal(id) });
+      if (request.method === "POST")
+        return sendJson(response, 201, {
+          goal: await wb.startGoal(id, await readJsonBody(request)),
+        });
+      if (request.method === "DELETE")
+        return sendJson(response, 200, { goal: wb.cancelGoal(id) });
+    } catch (error) {
+      return sendRequestError(response, error, 400, {
+        error: "goal_request_refused",
+        message:
+          error instanceof Error ? error.message : "Goal request refused.",
+      });
+    }
+  }
   const sessionMatch = /^\/api\/sessions\/([a-f0-9-]+)$/.exec(parsed.pathname);
   if (sessionMatch) {
     const id = sessionMatch[1]!;
@@ -1593,6 +1860,17 @@ async function route(
           ),
         });
       } catch (error) {
+        if (error instanceof ReasoningControlError) {
+          return sendJson(
+            response,
+            error.code === "invalid_reasoning" ? 400 : 409,
+            {
+              error: error.code,
+              message: error.message,
+              support: error.support,
+            },
+          );
+        }
         return sendRequestError(response, error, 400, {
           message: error instanceof Error ? error.message : "Invalid update.",
         });
@@ -1610,26 +1888,28 @@ async function route(
       return sendJson(response, 200, { ok: true });
     }
     if (request.method === "POST") {
-      const body = (await readJsonBody(
-        request,
-        maxSessionBodyBytes,
-      )) as {
+      const body = (await readJsonBody(request, maxSessionBodyBytes)) as {
         prompt?: string;
         idempotencyKey?: string;
         images?: unknown;
+        reasoning?: unknown;
       } | null;
+      // Reasoning is session-scoped and immutable while a run is active. A
+      // continuation body cannot change it; accepting the field here would
+      // silently run under the old mode while the caller believed it had changed.
+      if (body && "reasoning" in body)
+        return sendJson(response, 400, {
+          error: "reasoning_unsupported",
+          message:
+            "Reasoning control is fixed for a session. Patch the session after the active run settles instead of sending reasoning with a continuation.",
+        });
       const images = parseSessionImages(body?.images);
       if (images === null)
         return sendJson(response, 400, { error: "invalid_session_images" });
       if (typeof body?.prompt !== "string")
         return sendJson(response, 400, { error: "invalid_message" });
       try {
-        options.workbench.send(
-          id,
-          body.prompt,
-          body.idempotencyKey,
-          images,
-        );
+        options.workbench.send(id, body.prompt, body.idempotencyKey, images);
         return sendJson(response, 202, { ok: true });
       } catch (error) {
         return sendJson(response, 409, {
@@ -1785,7 +2065,7 @@ async function route(
     }).catch(() => undefined);
     response.setHeader(
       "content-disposition",
-      'attachment; filename="void-records.json"',
+      'attachment; filename="nomo-records.json"',
     );
     if (page === undefined)
       return sendJson(response, 200, {
@@ -1840,11 +2120,19 @@ async function route(
     parsed.pathname,
   );
   if (request.method === "POST" && approvalMatch !== null) {
+    // A malformed percent escape is a bad request, not a server fault:
+    // decodeURIComponent throws URIError out of it.
+    let holdId: string;
+    try {
+      holdId = decodeURIComponent(approvalMatch[1]!);
+    } catch {
+      return sendJson(response, 400, { error: "invalid_decision" });
+    }
     return handleApprovalDecision(
       request,
       response,
       options.approvals,
-      decodeURIComponent(approvalMatch[1]!),
+      holdId,
       options.fleetEvents,
     );
   }
@@ -1928,7 +2216,7 @@ async function handleFeed(
       // empty state with the same page shape, not a failed request.
       const fresh =
         searchParams.get("workspace") ??
-        envValue(options.env, "NOMO_WORKSPACE") ?? 
+        envValue(options.env, "NOMO_WORKSPACE") ??
         basename(ledgerPath, ".jsonl");
       const empty = page(filterRows([], searchParams), searchParams, fresh);
       return sendJson(response, 200, {
@@ -1939,14 +2227,14 @@ async function handleFeed(
         integrity: false,
         checked: 0,
         message:
-          "No recorded calls yet. Start an agent session or connect an existing VOID workspace.",
+          "No recorded calls yet. Start an agent session or connect an existing NOMO workspace.",
       });
     }
     throw error;
   }
   const workspace =
     searchParams.get("workspace") ??
-    envValue(options.env, "NOMO_WORKSPACE") ?? 
+    envValue(options.env, "NOMO_WORKSPACE") ??
     basename(ledgerPath, ".jsonl");
   let feed: Awaited<ReturnType<typeof readLedgerFeed>>;
   try {
@@ -2019,7 +2307,7 @@ async function handleVerify(
       verificationKey: verificationSummary(options.verificationKey),
       reason:
         (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? "No ledger yet. Run an agent through void-proxy in this workspace, then refresh."
+          ? "No ledger yet. Run an agent through nomo-proxy in this workspace, then refresh."
           : "Ledger integrity or signature validation failed. Inspect the ledger locally before trusting these records.",
     });
   }
@@ -2047,17 +2335,40 @@ async function handleApprovalDecision(
     });
   }
 
-  const body = await readJsonBody(request);
+  // A body that never parses is the same shape refusal as one that parses to
+  // the wrong shape; only a too large body keeps its own status, propagated
+  // to the request catch as the 413 sendRequestError answers.
+  const body = await readJsonBody(request).catch((error: unknown) => {
+    if (error instanceof RequestBodyTooLarge) throw error;
+    return null;
+  });
   const decision = parseDecision(body);
   if (decision === null)
     return sendJson(response, 400, { error: "invalid_decision" });
-  const result = await approvals.decide(holdId, decision);
+  // A loopback decision is attributed to the one local operator the server can
+  // actually derive; a remote-token caller keeps its own label, which is not a
+  // verified local identity and is never presented as one.
+  const recorded = isLocalRequest(request)
+    ? { ...decision, by: LOCAL_OPERATOR_IDENTITY }
+    : decision;
+  // A decision against a hold that is expired, already decided or unknown is
+  // a conflict with the recorded state, not a server fault: holds time out in
+  // seconds, so this race is routine and must not read as an internal error.
+  // No branch answers success, because the decision was not recorded.
+  let result: unknown;
+  try {
+    result = await approvals.decide(holdId, recorded);
+  } catch {
+    return sendJson(response, 409, { error: "decision_refused" });
+  }
+  if (result === false)
+    return sendJson(response, 409, { error: "decision_refused" });
   fleetEvents.record({
     kind: "approval",
     agentId: holdId,
     sessionId: undefined,
     label: "approval decided",
-    verdict: decision.kind,
+    verdict: recorded.kind,
   });
   response.setHeader("cache-control", "no-store");
   sendJson(response, 200, { ok: true, result });
@@ -2131,8 +2442,10 @@ const SESSION_IMAGE_ROUTE =
   /^\/api\/sessions\/([a-f0-9-]+)\/images\/([a-f0-9-]+)$/;
 
 function isProjectWorkspaceRoutePath(pathname: string): boolean {
-  return pathname === "/api/project-workspace" ||
-    pathname.startsWith("/api/project-workspace/");
+  return (
+    pathname === "/api/project-workspace" ||
+    pathname.startsWith("/api/project-workspace/")
+  );
 }
 
 class InvalidProjectWorkspaceRequest extends Error {}
@@ -2202,7 +2515,11 @@ async function handleProjectWorkspaceRoute(
         const path = url.searchParams.get("path")!;
         if (!isAllowedProjectWorkspacePath(path))
           throw new InvalidProjectWorkspaceRequest();
-        return sendJson(response, 200, await workbench.projectWorkspaceDiff(path));
+        return sendJson(
+          response,
+          200,
+          await workbench.projectWorkspaceDiff(path),
+        );
       }
       if (keys.some((key) => key !== "cursor" && key !== "limit"))
         throw new InvalidProjectWorkspaceRequest();
@@ -2214,10 +2531,17 @@ async function handleProjectWorkspaceRoute(
         throw new InvalidProjectWorkspaceRequest();
       const review = await workbench.projectWorkspaceReviewSnapshot();
       if (!review)
-        return sendJson(response, 409, { error: "project_workspace_not_confirmed" });
+        return sendJson(response, 409, {
+          error: "project_workspace_not_confirmed",
+        });
       const status = review.status;
       const snapshotDigest = createHash("sha256")
-        .update(JSON.stringify({ rootDigest: review.project.rootDigest, changes: status.changes }))
+        .update(
+          JSON.stringify({
+            rootDigest: review.project.rootDigest,
+            changes: status.changes,
+          }),
+        )
         .digest("hex");
       const cursor = url.searchParams.get("cursor");
       let offset = 0;
@@ -2229,7 +2553,9 @@ async function handleProjectWorkspaceRoute(
           throw new InvalidProjectWorkspaceRequest();
         const match = /^([a-f0-9]{64}):([0-9]+)$/.exec(decoded);
         if (!match || match[1] !== snapshotDigest)
-          return sendJson(response, 409, { error: "project_workspace_snapshot_changed" });
+          return sendJson(response, 409, {
+            error: "project_workspace_snapshot_changed",
+          });
         offset = Number(match[2]);
         if (!Number.isSafeInteger(offset) || offset > status.changes.length)
           throw new InvalidProjectWorkspaceRequest();
@@ -2238,16 +2564,19 @@ async function handleProjectWorkspaceRoute(
       const next = offset + changes.length;
       return sendJson(response, 200, {
         snapshotDigest,
-        files: changes.map(({ path, operation, beforeHash, afterHash, digest }) => ({
-          path,
-          operation,
-          beforeHash,
-          afterHash,
-          digest,
-        })),
-        nextCursor: next < status.changes.length
-          ? Buffer.from(`${snapshotDigest}:${next}`).toString("base64url")
-          : null,
+        files: changes.map(
+          ({ path, operation, beforeHash, afterHash, digest }) => ({
+            path,
+            operation,
+            beforeHash,
+            afterHash,
+            digest,
+          }),
+        ),
+        nextCursor:
+          next < status.changes.length
+            ? Buffer.from(`${snapshotDigest}:${next}`).toString("base64url")
+            : null,
       });
     }
     if (pathname === "/api/project-workspace/apply") {
@@ -2263,8 +2592,16 @@ async function handleProjectWorkspaceRoute(
         !/^[a-f0-9]{64}$/.test(body.digest)
       )
         throw new InvalidProjectWorkspaceRequest();
-      await workbench.applyProjectWorkspaceChange(body.path, body.digest);
-      return sendJson(response, 200, { applied: true, path: body.path, digest: body.digest });
+      const applied = await workbench.applyProjectWorkspaceChange(
+        body.path,
+        body.digest,
+      );
+      return sendJson(response, 200, {
+        applied: true,
+        alreadyApplied: applied.alreadyApplied,
+        path: applied.path,
+        digest: body.digest,
+      });
     }
     if (pathname === "/api/project-workspace/workspace") {
       if (request.method !== "DELETE")
@@ -2278,25 +2615,52 @@ async function handleProjectWorkspaceRoute(
       )
         throw new InvalidProjectWorkspaceRequest();
       await workbench.deleteProjectWorkspace(body.rootDigest);
-      return sendJson(response, 200, { deleted: true, rootDigest: body.rootDigest });
+      return sendJson(response, 200, {
+        deleted: true,
+        rootDigest: body.rootDigest,
+      });
     }
     return sendJson(response, 404, { error: "not_found" });
   } catch (error) {
-    if (error instanceof RequestBodyTooLarge || error instanceof ProjectWorkspaceLimitError)
-      return sendJson(response, 413, { error: "project_workspace_limit_exceeded" });
+    if (error instanceof PermissionModeBlockedError)
+      return sendJson(response, 403, {
+        error: "permission_mode_blocks_mutation",
+      });
+    if (error instanceof ProjectWorkspaceEvidenceError)
+      return sendJson(response, 500, {
+        error: "project_workspace_evidence_failed",
+        sourceWritten: error.sourceWritten,
+        outcome: error.outcome,
+      });
+    if (
+      error instanceof RequestBodyTooLarge ||
+      error instanceof ProjectWorkspaceLimitError
+    )
+      return sendJson(response, 413, {
+        error: "project_workspace_limit_exceeded",
+      });
     if (error instanceof ProjectWorkspaceConflictError)
       return sendJson(response, 409, { error: "project_workspace_conflict" });
     if (error instanceof UnsupportedProjectWorkspaceContentType)
       return sendJson(response, 415, { error: "application_json_required" });
-    if (error instanceof InvalidProjectWorkspaceRequest || error instanceof SyntaxError)
-      return sendJson(response, 400, { error: "invalid_project_workspace_request" });
+    if (
+      error instanceof InvalidProjectWorkspaceRequest ||
+      error instanceof SyntaxError
+    )
+      return sendJson(response, 400, {
+        error: "invalid_project_workspace_request",
+      });
     if (error instanceof Error)
-      return sendJson(response, 400, { error: "project_workspace_request_failed" });
+      return sendJson(response, 400, {
+        error: "project_workspace_request_failed",
+      });
     return sendJson(response, 500, { error: "internal_error" });
   }
 }
 
-async function readProjectWorkspaceBody(request: IncomingMessage): Promise<unknown> {
+async function readProjectWorkspaceBody(
+  request: IncomingMessage,
+): Promise<unknown> {
   const contentType = request.headers["content-type"];
   if (contentType === undefined || !applicationJsonContentType(contentType))
     throw new UnsupportedProjectWorkspaceContentType();
@@ -2348,13 +2712,47 @@ async function readPendingApprovals(
   return [];
 }
 
+/** Control characters a terminal or log view interprets rather than displays.
+ * Whitespace prose uses, tab, newline and carriage return, is control text a
+ * reason may carry and an identity may not. */
+function hasControlText(value: string, allowWhitespace: boolean): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (allowWhitespace && (code === 9 || code === 10 || code === 13)) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function parseDecision(value: unknown): ApprovalDecision | null {
   if (typeof value !== "object" || value === null) return null;
   const body = value as Record<string, unknown>;
 
   if (body.kind !== "approved" && body.kind !== "denied") return null;
-  if (typeof body.by !== "string" || body.by === "") return null;
-  if (body.reason !== undefined && typeof body.reason !== "string") return null;
+  // The decision is durable evidence, so the identity and reason it carries
+  // are bounded text: no unbounded length, and no control characters a
+  // terminal or log view would interpret rather than display.
+  if (
+    typeof body.by !== "string" ||
+    body.by.trim() === "" ||
+    body.by.length > 160 ||
+    hasControlText(body.by, false)
+  )
+    return null;
+  if (
+    body.reason !== undefined &&
+    (typeof body.reason !== "string" ||
+      body.reason.length > 2000 ||
+      hasControlText(body.reason, true))
+  )
+    return null;
+  // PR #156 A.6.5: a denial without a reason is refused here as well as in
+  // the dashboard, the same rule the hosted decision route applies.
+  if (
+    body.kind === "denied" &&
+    (typeof body.reason !== "string" || body.reason.trim() === "")
+  )
+    return null;
   return body.reason === undefined
     ? { kind: body.kind, by: body.by }
     : { kind: body.kind, by: body.by, reason: body.reason };
@@ -2444,13 +2842,12 @@ function nonEmptyString(value: unknown): value is string {
 }
 
 function stringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
 }
 
-function finiteNumberRecord(
-  value: unknown,
-  keys: readonly string[],
-): boolean {
+function finiteNumberRecord(value: unknown, keys: readonly string[]): boolean {
   return (
     jsonObject(value) &&
     Object.keys(value).every((key) => keys.includes(key)) &&
@@ -2606,7 +3003,9 @@ function parseTypedProviderConfig(
   let vertexOptions: ProviderAdapterConfig["vertexOptions"];
   if (isVertex) {
     if (!isStandardVertexOptions(body.vertexOptions))
-      throw new Error("Google Vertex Standard settings are incomplete or malformed.");
+      throw new Error(
+        "Google Vertex Standard settings are incomplete or malformed.",
+      );
     vertexOptions = body.vertexOptions;
     const endpoint = standardVertexBaseUrl(vertexOptions.location);
     if (!endpoint) throw new Error("Google Vertex location is invalid.");
@@ -2658,15 +3057,11 @@ function applicationJsonContentType(header: string): boolean {
 }
 function isImageMimeType(value: unknown): value is ImageMimeType {
   return (
-    value === "image/jpeg" ||
-    value === "image/png" ||
-    value === "image/webp"
+    value === "image/jpeg" || value === "image/png" || value === "image/webp"
   );
 }
 
-function parseSessionImages(
-  value: unknown,
-): readonly ModelImageInput[] | null {
+function parseSessionImages(value: unknown): readonly ModelImageInput[] | null {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > maxImagesPerMessage) return null;
   const images: ModelImageInput[] = [];
@@ -2677,7 +3072,9 @@ function parseSessionImages(
       Object.keys(item).some((key) => key !== "mimeType" && key !== "data") ||
       !isImageMimeType(item.mimeType) ||
       typeof item.data !== "string" ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.data)
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+        item.data,
+      )
     )
       return null;
     const bytes = Buffer.from(item.data, "base64");
@@ -2687,9 +3084,11 @@ function parseSessionImages(
     const validSignature =
       item.mimeType === "image/png"
         ? bytes.length >= 8 &&
-          bytes.subarray(0, 8).equals(
-            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-          )
+          bytes
+            .subarray(0, 8)
+            .equals(
+              Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+            )
         : item.mimeType === "image/jpeg"
           ? bytes.length >= 3 &&
             bytes[0] === 0xff &&
@@ -2782,25 +3181,39 @@ function selectLedgerPath(
   workspace: string | null,
 ): string | null {
   if (options.ledgerPath !== undefined) return options.ledgerPath;
-  const name = workspace ?? envValue(options.env, "NOMO_WORKSPACE") ??  "default";
+  const name =
+    workspace ?? envValue(options.env, "NOMO_WORKSPACE") ?? "default";
   if (!/^[A-Za-z0-9_.-]+$/.test(name)) return null;
-  const dir = envValue(options.env, "NOMO_LEDGER_DIR") ?? join(homedir(), ".nomo", "ledger");
+  const dir =
+    envValue(options.env, "NOMO_LEDGER_DIR") ??
+    join(homedir(), ".nomo", "ledger");
   return join(dir, `${name}.jsonl`);
+}
+
+/** The standalone HTTP listener is local-only; remote access must terminate TLS elsewhere. */
+export function standaloneControlPlaneHost(
+  env: Readonly<NodeJS.ProcessEnv>,
+): string {
+  const token = envValue(env, "NOMO_CONTROL_TOKEN");
+  if (!token || token.length < 32) return "127.0.0.1";
+  const requestedHost = envValue(env, "NOMO_CONTROL_HOST");
+  if (requestedHost === undefined || requestedHost === "127.0.0.1")
+    return "127.0.0.1";
+  if (requestedHost === "::1") return "::1";
+  throw new Error(
+    "NOMO_CONTROL_HOST must be a loopback address; expose remote access through a TLS gateway",
+  );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number.parseInt(process.env.PORT ?? "8081", 10);
+  const host = standaloneControlPlaneHost(process.env);
   createControlPlaneServer({ approvals: localApprovals(process.env) }).listen(
     port,
-    (() => {
-      const token =
-        envValue(process.env, "NOMO_CONTROL_TOKEN");
-      if (!token || token.length < 32) return "127.0.0.1";
-      return envValue(process.env, "NOMO_CONTROL_HOST") ?? "127.0.0.1";
-    })(),
+    host,
     () => {
       console.log(
-        `VOID control plane API listening on http://127.0.0.1:${port}`,
+        `NOMO control plane API listening on http://127.0.0.1:${port}`,
       );
     },
   );

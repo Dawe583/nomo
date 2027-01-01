@@ -44,3 +44,21 @@ export * from "./legacy-root.ts";
 export * from "./hardening.ts";
 export { startLocalMcpHttpServer } from "./transport/http-server.ts";
 export type { LocalGrantIdentity, LocalMcpHttpServer, LocalMcpHttpServerOptions } from "./transport/http-server.ts";
+export { startLocalOAuthAuthorizationServer } from "./transport/local-oauth-authorization-server.ts";
+export type {
+  LocalOAuthApprovedIdentity,
+  LocalOAuthAuthorizationServer,
+  LocalOAuthAuthorizationServerOptions,
+  LocalOAuthConsentDecision,
+  LocalOAuthConsentRequest,
+} from "./transport/local-oauth-authorization-server.ts";
+export {
+  createInMemoryLocalOAuthClientStore,
+  isSafeLocalOAuthRedirectUri,
+  validateLocalOAuthClient,
+} from "./oauth/clients.ts";
+export type {
+  LocalOAuthClient,
+  LocalOAuthClientMode,
+  LocalOAuthClientStore,
+} from "./oauth/clients.ts";

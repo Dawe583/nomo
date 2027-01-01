@@ -217,8 +217,8 @@ but have separate ledgers, separate storage and separate entry points.
 | Hold object created, keyed `${sessionId}:${uuid}` | `packages/workbench/src/index.ts:2346-2362` |
 | Session event + persisted state | `:2363-2364` |
 | The model turn blocks on a 100 ms poll loop until approved/denied/expired | `:2365-2372` |
-| Cancellation converts a pending hold to denied by `"runtime"` | `:2373-2377` |
-| The outcome is committed as `hold:approved` or `hold:denied` with `approvedBy`/`approvalReason` | `:2378-2390` |
+| Stop/cancellation before a terminal decision | A pending stop becomes `hold:cancelled` with no approver. An operator denial already recorded stays `hold:denied` (the terminal human decision wins). Approved-then-stop becomes `hold:cancelled` and keeps `approvedBy` because the operator did approve. `packages/workbench/src/index.ts` |
+| The outcome is committed as one of `hold:approved`, `hold:denied`, `hold:expired`, `hold:cancelled`, `hold:refused-after-approval` | `approvedBy` is written only when the terminal human decision is an approval; denials keep `approvalReason`/`approvalMs` and omit `approvedBy`; expiry and pending cancellation name no approver. `packages/workbench/src/index.ts` |
 | Hold moved to `approvalHistory` and removed from live map | `:2391-2392` |
 | Return value gates execution | `:2394`, consumed at `:2575-2583` and `:2479-2484` |
 

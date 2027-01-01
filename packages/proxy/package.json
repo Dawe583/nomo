@@ -1,6 +1,6 @@
 {
   "name": "@nomo/proxy",
-  "version": "0.1.0",
+  "version": "1.1.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/node": "2.1.1",
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@modelcontextprotocol/server": "2.3.1",
     "@nomo/ledger": "workspace:*",
     "@nomo/policy": "workspace:*",
@@ -35,8 +35,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dawe583/void.git",
+    "url": "git+https://github.com/Dawe583/nomo.git",
     "directory": "packages/proxy"
   },
-  "homepage": "https://github.com/Dawe583/void/tree/main/packages/proxy"
+  "homepage": "https://github.com/Dawe583/nomo/tree/main/packages/proxy"
 }

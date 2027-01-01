@@ -476,7 +476,7 @@ export async function collectVaultGarbage(
       await tx.append({ ...identity, stage, data, at: clock().toISOString() });
     };
     await record("received", identity.data);
-    if (!(await options.authorize({ workspace, operationId, policyDigest }))) {
+    if ((await options.authorize({ workspace, operationId, policyDigest })) !== true) {
       await record("denied");
       throw new Error("Vault retention was denied; no artifact was collected.");
     }

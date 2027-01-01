@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="heroTitle heroDesc">
+  <title id="heroTitle">NOMO: accountable AI tool calls, signed ledgers and guarded recovery</title>
+  <desc id="heroDesc">Dark hero banner. The NOMO six by six grid mark, with one coral cell and one teal cell, sits beside the NOMO wordmark. A pill flow reads Intercept, Classify R0 to R3, Policy, Signed Ledger, Guarded Replay.</desc>
+  <defs>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#f5f5f7" opacity="0.07"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" fill="#0d1117"/>
+  <rect width="1200" height="320" fill="url(#dotGrid)"/>
+
+  <g transform="translate(930 22) scale(0.5605)" fill="#f5f5f7" opacity="0.05">
+    <rect x="0" y="0" width="44" height="44"/><rect x="59" y="0" width="44" height="44"/><rect x="118" y="0" width="44" height="44"/><rect x="177" y="0" width="44" height="44"/><rect x="236" y="0" width="44" height="44"/><rect x="295" y="0" width="44" height="44"/>
+    <path d="M0 59h103v162H59v-13H44v13H0z"/>
+    <rect x="118" y="59" width="44" height="44"/><rect x="177" y="59" width="44" height="44"/><rect x="236" y="59" width="44" height="44"/><rect x="295" y="59" width="44" height="44"/>
+    <rect x="118" y="118" width="44" height="44"/><rect x="177" y="118" width="44" height="44"/><rect x="236" y="118" width="44" height="44"/><rect x="295" y="118" width="44" height="44"/>
+    <rect x="118" y="177" width="44" height="44"/><rect x="177" y="177" width="44" height="44"/><rect x="236" y="177" width="44" height="44"/><rect x="295" y="177" width="44" height="44"/>
+    <rect x="0" y="236" width="44" height="44"/><rect x="59" y="236" width="44" height="44"/><rect x="118" y="236" width="44" height="44"/><rect x="177" y="236" width="44" height="44"/><rect x="236" y="236" width="44" height="44"/><rect x="295" y="236" width="44" height="44"/>
+    <rect x="0" y="295" width="44" height="44"/><rect x="59" y="295" width="44" height="44"/><rect x="118" y="295" width="44" height="44"/><rect x="177" y="295" width="44" height="44"/><rect x="236" y="295" width="44" height="44"/><rect x="295" y="295" width="44" height="44"/>
+  </g>
+
+  <g transform="translate(72 62) scale(0.2832)">
+    <g fill="#f5f5f7">
+      <rect x="0" y="0" width="44" height="44"/><rect x="59" y="0" width="44" height="44"/><rect x="118" y="0" width="44" height="44"/><rect x="177" y="0" width="44" height="44"/><rect x="236" y="0" width="44" height="44"/><rect x="295" y="0" width="44" height="44"/>
+      <path d="M0 59h103v162H59v-13H44v13H0z"/>
+      <rect x="177" y="59" width="44" height="44"/><rect x="236" y="59" width="44" height="44"/><rect x="295" y="59" width="44" height="44"/>
+      <rect x="118" y="118" width="44" height="44"/><rect x="177" y="118" width="44" height="44"/><rect x="236" y="118" width="44" height="44"/><rect x="295" y="118" width="44" height="44"/>
+      <rect x="118" y="177" width="44" height="44"/><rect x="177" y="177" width="44" height="44"/><rect x="236" y="177" width="44" height="44"/><rect x="295" y="177" width="44" height="44"/>
+      <rect x="0" y="236" width="44" height="44"/><rect x="59" y="236" width="44" height="44"/><rect x="118" y="236" width="44" height="44"/><rect x="177" y="236" width="44" height="44"/><rect x="295" y="236" width="44" height="44"/>
+      <rect x="0" y="295" width="44" height="44"/><rect x="59" y="295" width="44" height="44"/><rect x="118" y="295" width="44" height="44"/><rect x="177" y="295" width="44" height="44"/><rect x="236" y="295" width="44" height="44"/><rect x="295" y="295" width="44" height="44"/>
+    </g>
+    <rect x="118" y="59" width="44" height="44" fill="#ff705e"/>
+    <rect x="236" y="236" width="44" height="44" fill="#00a9bd"/>
+  </g>
+
+  <text x="198" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10.5" font-weight="600" letter-spacing="3.2" fill="#0a84ff">MCP WRITE GOVERNANCE</text>
+  <text x="196" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="60" font-weight="700" letter-spacing="8" fill="#f5f5f7">NOMO</text>
+  <text x="198" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="19" fill="#a0a0a8">Accountable AI Tool Calls, Signed Ledgers &amp; Guarded Recovery</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+    <rect x="149" y="228" width="128" height="48" rx="12" fill="#161b22" stroke="#38383a"/>
+    <text x="165" y="256" font-size="10" letter-spacing="1" fill="#0a84ff">01</text>
+    <text x="189" y="257" font-size="13" fill="#f5f5f7">Intercept</text>
+
+    <path d="M294 246 l6 6 l-6 6" fill="none" stroke="#a0a0a8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="317" y="228" width="183" height="48" rx="12" fill="#161b22" stroke="#38383a"/>
+    <text x="333" y="256" font-size="10" letter-spacing="1" fill="#0a84ff">02</text>
+    <text x="357" y="257" font-size="13" fill="#f5f5f7">Classify (R0-R3)</text>
+
+    <path d="M517 246 l6 6 l-6 6" fill="none" stroke="#a0a0a8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="540" y="228" width="105" height="48" rx="12" fill="#161b22" stroke="#38383a"/>
+    <text x="556" y="256" font-size="10" letter-spacing="1" fill="#0a84ff">03</text>
+    <text x="580" y="257" font-size="13" fill="#f5f5f7">Policy</text>
+
+    <path d="M662 246 l6 6 l-6 6" fill="none" stroke="#a0a0a8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="685" y="228" width="159" height="48" rx="12" fill="#161b22" stroke="#38383a"/>
+    <text x="701" y="256" font-size="10" letter-spacing="1" fill="#0a84ff">04</text>
+    <text x="725" y="257" font-size="13" fill="#f5f5f7">Signed Ledger</text>
+
+    <path d="M861 246 l6 6 l-6 6" fill="none" stroke="#a0a0a8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="884" y="228" width="167" height="48" rx="12" fill="#161b22" stroke="#38383a"/>
+    <text x="900" y="256" font-size="10" letter-spacing="1" fill="#0a84ff">05</text>
+    <text x="924" y="257" font-size="13" fill="#f5f5f7">Guarded Replay</text>
+  </g>
+</svg>

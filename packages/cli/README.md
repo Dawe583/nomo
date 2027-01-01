@@ -1,7 +1,37 @@
-# @nomo/cli
+# NOMO CLI
 
-The development `nomo` command. It runs locally with no production account.
-Packages remain private workspace packages, so use the repository binary:
+The internal workspace package is `@nomo/cli`. The standalone CLI release is
+bundled as `@dawe583/nomo` for GitHub Packages.
+
+## Install from GitHub Packages
+
+Create a GitHub personal access token (classic) with `read:packages`. Keep the
+token outside the repository and configure npm:
+
+```ini
+@dawe583:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GH_PACKAGES_TOKEN}
+```
+
+Set `GH_PACKAGES_TOKEN` in your shell, then install the CLI:
+
+```sh
+npm install --global @dawe583/nomo
+nomo --help
+```
+
+New GitHub Packages start private. After the first publish, change the package
+visibility to public in its GitHub package settings if public distribution is
+intended.
+
+This package stages the bundled TypeScript CLI only, with no Rust `nomo-tui`
+payload. The terminal workspace is therefore JS-only here: run
+`nomo tui --frontend ts`. Plain `nomo tui` requires a distribution that ships
+the native executable.
+
+## Run from a checkout
+
+Until the package is published, run the development command directly:
 
 ```sh
 node packages/cli/bin/nomo.mjs --help
@@ -14,7 +44,7 @@ node packages/cli/bin/nomo.mjs --help
 - `run`: launch the MCP proxy through the same arguments as `nomo-proxy`.
 - `classify`: classify a captured transcript from declared facts, or one
   named call with `nomo classify --tool <id> [--facts <file>] [--fact k=v]
-  [--args <json>]`. The single call form prints the tone that tool would get,
+[--args <json>]`. The single call form prints the tone that tool would get,
   and says whether it came from declared facts or from the entry's
   fail-closed fallback.
 - `feed` and `watch`: verify and inspect ledger activity.

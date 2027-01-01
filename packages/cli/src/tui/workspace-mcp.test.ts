@@ -116,15 +116,23 @@ test("/mcp lists every connector with its consent state and next step", async (t
   assert.match(text, new RegExp(`next: /mcp probe ${id}`));
   // The document workspace shares this list and has no endpoint of its own.
   assert.match(text, /CONFIRMED \//);
-  assert.match(text, /NOMO documents +4 tools/);
+  // 11 after the restoration: the catalogue carries the workspace, project,
+  // delegation, agent-message, web and todo tools again.
+  assert.match(text, /NOMO documents +11 tools/);
   assert.match(text, /in use: the NOMO document workspace/);
 
   await app.probeConnector(id);
   await ui.command("/mcp");
   text = ui.lines().join("\n");
-  assert.match(text, /PROBED \/ 1/);
-  assert.match(text, /counter +1 tools/);
-  assert.match(text, new RegExp(`next: /mcp confirm ${id}`));
+  assert.match(text, /probed\s+1/);
+  assert.match(text, /counter\s+·\s+1 tools/);
+  assert.match(text, /Enter inspects/);
+  ui.selected = ui.items().findIndex((row) => row.connector?.id === id);
+  await ui.openSelected();
+  assert.match(
+    ui.detail?.join("\n") ?? "",
+    new RegExp(`next: /mcp confirm ${id}`),
+  );
 
   await app.confirmConnector(id);
   await ui.command("/mcp");
@@ -132,10 +140,57 @@ test("/mcp lists every connector with its consent state and next step", async (t
   // Consent is the group heading now, not a column on the row. Both
   // connectors sit under CONFIRMED, which is the fact that matters: this is
   // the state in which a conversation actually gets tools.
-  assert.match(text, /● CONFIRMED \/ 2/);
-  assert.match(text, /counter +1 tools/);
-  assert.match(text, /in use by new conversations/);
-  for (const line of ui.lines()) assert.ok(visibleLength(line) <= 80, line);
+  assert.match(text, /confirmed\s+2/);
+  assert.match(text, /counter\s+·\s+1 tools/);
+  assert.match(text, /Confirmed connectors serve new conversations/);
+  const frame = stripAnsi(
+    renderWorkspace(ui, 80, 24, "", false, false, {
+      color: false,
+      motion: false,
+    }),
+  );
+  for (const line of frame.split("\n"))
+    assert.ok(visibleLength(line) <= 80, line);
+});
+
+test("/mcp rows carry contact state as a word plus a tool count and footer hint", async (t) => {
+  const { ui, last } = await workspace(t, "mcp-state-words");
+  const server = await upstream(t);
+  await ui.command(`/mcp add ${server.url} counter`);
+  const id = last().id;
+  await ui.command("/mcp");
+  let row = ui.items().find((item) => item.connector?.id === id)!;
+  assert.match(row.label, /unknown · counter · 0 tools/);
+  assert.match(row.lines.join("\n"), /state unknown/);
+  assert.match(row.lines.join("\n"), /consent staged/);
+  assert.match(ui.lines().join("\n"), /Esc returns to Chat/);
+
+  await ui.command(`/mcp probe ${id}`);
+  await ui.confirm();
+  await ui.command("/mcp");
+  row = ui.items().find((item) => item.connector?.id === id)!;
+  assert.match(row.label, /connected · counter · 1 tools/);
+  assert.match(row.lines.join("\n"), /state connected/);
+
+  server.refuse();
+  await ui.command(`/mcp probe ${id}`);
+  await ui.confirm();
+  await ui.command("/mcp");
+  row = ui.items().find((item) => item.connector?.id === id)!;
+  assert.match(row.label, /error · counter · 1 tools/);
+  assert.match(row.lines.join("\n"), /state error/);
+});
+
+test("/mcp empty state is explicit when no connector records exist", async (t) => {
+  const { app, ui } = await workspace(t, "mcp-empty");
+  t.mock.method(app, "connectionState", () => ({
+    connectors: [],
+  }) as ReturnType<Workbench["connectionState"]>);
+  await ui.command("/mcp");
+  const text = ui.lines().join("\n");
+  assert.match(text, /MCP CONNECTORS · 0/);
+  assert.match(text, /No connector records are available\./);
+  assert.match(text, /Use \/mcp add URL \[name\] to stage one locally/);
 });
 
 test("/mcp probe names the host and sends nothing until it is confirmed", async (t) => {
@@ -216,7 +271,7 @@ test("only a confirmed connector reaches a new conversation", async (t) => {
   const started = app
     .availableTools(ui.sessionId!)
     .tools.map((tool) => tool.name);
-  assert.ok(started.includes("void_workspace_list"));
+  assert.ok(started.includes("nomo_workspace_list"));
   assert.ok(!started.includes("fixture_send"));
   assert.deepEqual(server.hits, [], "a staged connector is never connected");
 

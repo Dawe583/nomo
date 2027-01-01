@@ -17,6 +17,10 @@ describe("pumpApprovals", () => {
     const harness = await makeHarness("hold", broker);
     queueMicrotask(async () => {
       const approval = await notified;
+      // The digest the proxy decided under reaches the approval record, not
+      // just the ledger: the hold a human approves binds one policy.
+      assert.match(broker.pending()[0]?.policyDigest ?? "", /^[0-9a-f]{64}$/);
+      assert.match(broker.pending()[0]?.argsDigest ?? "", /^[0-9a-f]{64}$/);
       broker.decide(approval.holdId, { kind: "approved", by: "ops" });
     });
 

@@ -1,9 +1,16 @@
 # NOMO 0.1.0 release runbook
 
+> Historical runbook. Hosted jobs described below have been removed and are not release prerequisites. Account billing or missing hosted results must never block local verification or release planning.
+
 Apple 1.0.1 release planning and exact evidence now live in
 `docs/superpowers/specs/void-1.0.1-product.md` and
 `docs/RELEASE-1.0.1-MATRIX.md`. This 0.1.0 development/npm runbook remains
 historical; it does not certify a Mac App Store or native iOS release.
+
+The current GitHub Packages CLI path is documented in
+`docs/GITHUB-PACKAGES.md`. It publishes a separately bundled `@dawe583/nomo`
+artifact from the private `@nomo/cli` workspace package. The package has not
+been published.
 
 ## Status and version policy
 
@@ -23,8 +30,8 @@ compatibility policy for every persisted format.
 
 The supported floor is Node.js 24 (`engines.node: >=24`). Node 26 remains the
 local development and verification target. Use the same Node major for
-development and release CI where possible. This is a support baseline, not
-a claim that Ed25519 or `node:test` first appeared in Node 24.
+development and local release checks where possible. This is a support baseline,
+not a claim that Ed25519 or `node:test` first appeared in Node 24.
 
 Source review: `tsconfig.base.json` targets ES2022. Product tsconfigs use
 `noEmit`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, and
@@ -81,46 +88,55 @@ Wave 5 source status, pending integrated verification:
   human identity. After a crash, remove a stale lock only after confirming the
   prior proxy exited.
 - Replay can plan from persisted Postgres snapshots without an executor. Apply
-  reports `ExecutorNotConfigured` without configuration and
-  `ExecutorAdapterUnavailable` even when `NOMO_PG_URL` is present. No production
-  driver is installed. Persisted S3 replay and live binary drift proof remain
-  open. In-process injected-executor tests do not close those gaps.
+  still needs a real executor supplied through the binary environment or host
+  injection. Persisted PostgreSQL replay now has real-service evidence through
+  `verify-postgres-replay-wire.mjs` inside the disposable loopback cluster:
+  exact row restore, signed reversal append and human-drift refusal without a
+  reversal. Persisted S3 replay has loopback wire-protocol evidence through the
+  production AWS SDK adapter and a real CLI subprocess: capture survives in the
+  local snapshot format, restore appends a signed reversal, and human drift is
+  refused without appending that reversal. The S3 evidence is not independent
+  MinIO/AWS/S3-compatible service certification because the endpoint is the
+  repository fixture. In-process injected-executor tests alone do not close
+  those gaps.
 
 ## Blocks public release
 
-1. **npm organization and credential.** Confirm ownership of the `@void` scope
-   and choose a scoped publish token or trusted publishing identity. No npm
-   credential has been verified here. Never put tokens in a manifest, shell
-   transcript, log, test, or release document.
-2. **Publish CI.** Add a reviewed, gated publishing workflow with an explicit
-   package allowlist, protected release approval, provenance, and a clean
-   install test. Keep all packages private until that workflow is ready. A
-   green local suite is not evidence that a release workflow ran.
-3. **Installable artifacts.** Current exports point to TypeScript source and
-   several modules use relative imports across package directories. Node does
-   not strip TypeScript inside `node_modules`, and a separately packed package
-   cannot assume its sibling source tree exists. Define and test a compiled or
-   bundled distribution before npm publication. Include policy pack YAML,
-   registry disclaimers, license text, and required runtime assets. Root bin
-   mappings only expose development entrypoints; they do not solve this.
+1. **npmjs.org publication remains separate.** No npmjs.org scope or credential
+   is configured. Never put tokens in a manifest, shell transcript, log, test,
+   or release document. GitHub Packages uses the repository `GITHUB_TOKEN` in
+   its manually dispatched workflow; that workflow has not been run.
+2. **Hosted publish workflow retired.** The separate GitHub Packages
+   workflow publishes only when manually dispatched from `main`; tags and
+   GitHub Releases do not trigger it. The owner must dispatch it to publish.
+   The publishing identity is `@dawe583/nomo`, matching the repository owner:
+   the internal workspace package stays `@nomo/cli`, the npmjs `nomo` name is
+   somebody else's, and claiming any future `@nomo` scope is a separate,
+   explicit migration (decision: GitHub Packages CLI identity, 2026-11-30).
+3. **Installable CLI artifact prepared, consumer install unverified.**
+   `scripts/src/package-github-cli.mjs` bundles the CLI as `@dawe583/nomo` with
+   its runtime dependencies, license and required runtime assets. A local
+   `npm pack --dry-run` and `nomo --version`/`--help` checks passed, but no
+   clean external install or publication was performed. GitHub creates the
+   first package as private; the owner must change visibility to public for
+   public distribution.
 4. **Real-service e2e.** Use a service machine with disposable Postgres and
    S3-compatible storage. Prove direct versus proxied transcripts, an R3 hold
    cancelled before any write, an inverse with exact before/after comparison,
    and refusal after target drift. No production accounts or autonomous writes
    to customer data. Replay apply still needs a real executor supplied by the
    host; a configured URL alone is not a database driver.
-5. **Remote CI does not run.** GitHub Actions refuses to start any job on this
-   account, with the annotation that recent account payments have failed or the
-   spending limit needs raising: issues #13 and #34. Pushing itself is **not**
-   blocked. Branches pushed cleanly on 2026-10-03 and five pull requests are
-   open. What is missing is remote evidence, so no check in this repository has
-   run on a clean machine and every gate result in this document is local. A
-   human has to settle the billing; until then "CI is green" is not a claim
-   this runbook can make about anything.
-6. **WP-15 delivery evidence.** A published `@nomo/cli` version, clean-machine
-   quickstart under five minutes, Docker image, and MCP registry listing still
-   require release evidence. The WP-15 exit is not complete just because the
-   source and metadata are present.
+5. **Historical note, not a release gate.** This runbook recorded that hosted
+   jobs were unavailable in October 2026. The repository no longer configures
+   hosted CI, and account billing is not an engineering prerequisite. Release
+   evidence must be gathered through the local checks and release-specific
+   evidence described in this runbook. A local pass does not prove behavior on
+   a clean machine or another operating system.
+6. **WP-15 distribution evidence.** The GitHub Packages path targets
+   `@dawe583/nomo`; it does not satisfy the MCP Registry's npmjs.org-only
+   package requirement. A separate npmjs.org package and MCP Registry listing
+   remain distinct work. A clean-machine quickstart, Docker image, and registry
+   listing still require release evidence; metadata alone does not close WP-15.
 8. **Apple signing and notarization.** Local macOS builds are ad-hoc signed
    for bundle integrity only, not Apple notarization. Public distribution
    needs a paid Apple Developer identity: Developer ID certificate,
@@ -167,8 +183,9 @@ Wave 5 source status, pending integrated verification:
     cannot close these cases.
 7. **Security and licensing signoff.** Resolve release-blocking findings in
    `packages/security-notes.md` after the wave 5 adversarial review. In
-   particular, unclassified calls permitted by broad allow rules remain a
-   blocker. Agent-provided blast radius was removed on 11 September 2026,
+   particular, S07 now refuses unclassified calls under broad allow rules.
+   Release verification must rerun the shared policy and proxy regressions
+   on the candidate revision. Agent-provided blast radius was removed on 11 September 2026,
    with regression tests for missing, failed and invalid probes; hash-only views labeled verified are closed
    for the control plane, which now distinguishes chain integrity from
    signature-checked verification and never reports verified without a
@@ -222,10 +239,11 @@ verification run.
    intended public package. Inspect every file. Install the resulting tarballs
    in a clean external directory, without workspace symlinks, and run both
    bins, policy pack loading, and the five-minute first-hold quickstart.
-7. Obtain human approval for publishing, confirm npm identity without exposing
-   credentials, run protected CI, and publish only the reviewed artifacts.
-   Verify the published version with `npm view @nomo/cli version`. Record the
-   tag, commit, artifact digests, provenance, and remote workflow URL.
+7. Publishing requires an explicit owner action: dispatch the workflow from
+   `main` after reviewing the version and artifact. The current task prepared
+   the workflow but did not publish. Verify the package version in GitHub
+   Packages and record the commit and artifact digest. This historical runbook
+   does not trigger publication automatically.
 
 ### What the packaging gate now executes
 
@@ -261,29 +279,44 @@ covers only the packages named publishable, which today is
 publishable package needs a dependency, the offline install will fail here
 rather than quietly reaching the network.
 
+### Native terminal: checkout and consumer receipts
+
+The verifier package gate above does **not** exercise the standalone
+`@dawe583/nomo` CLI prepared by `scripts/src/package-github-cli.mjs`.
+Before calling the default native `nomo tui` supported, record two distinct
+receipts. An unrun or inconclusive check stays pending.
+
+| Receipt | Required observation |
+| --- | --- |
+| Source checkout | Name the reviewed commit/tree, locked Rust toolchain/deps and native executable digest. Run the native tests by exact name (zero matches is not a pass). In a real PTY, open Find on a local transcript, enter a long query with a distinctive tail, resize 80×24 → 24×16 → 24×15 → 24×8 → 80×24, and check Home, an interior insertion point and End. Compare two near-identical tails; preserve the cursor, complete buffer and correct matching row. Check ASCII and Unicode with color on and off. |
+| Installed standalone CLI | For **each** advertised OS, CPU and ABI, record the exact release tarball digest and candidate revision. Install that unchanged archive and its declared dependencies into a clean consumer directory, without a source checkout, preinstalled native executable, frontend override or forced TypeScript mode. From an unrelated working directory, start plain `nomo tui` in a real PTY; identify the launched package-owned executable and its digest, verify typed input and a resize, then exit cleanly. Record target, commands, observations and exit outcome. |
+
+Keep receipts outside the artifact; identify which reviewed source produced the
+tested package. Source-only passes, package contents, a mock entry point,
+`--help`, or a TypeScript fallback do not establish native installation. If
+there is no reviewed target payload, label that edition JS-only and stop the
+native release check; do not generate a dummy payload to fill the table.
+
+Harness ranking and Ledger replay demonstrations are separate product evidence:
+a synthetic result does not clear either terminal gate.
+
 ### Suites outside the Node gate
 
-`scripts/src/check-tests.mjs` now also runs the two Python suites,
-`apps/appwrite-mcp/tests` and `python/void-transport/tests`. A suite that
-cannot run prints as `UNRUN`, naming the interpreters it tried and the
-commands to run it, and is excluded from the total rather than counted as a
-pass. When anything was skipped the summary reads
-`N suites, M tests, K could not run`, so a test count quoted from this gate
-cannot be read as covering a suite that never executed.
+`scripts/src/check-tests.mjs` now also runs the Python suite,
+`python/void-transport/tests`. A suite that cannot run prints as `UNRUN`,
+naming the interpreters it tried and the commands to run it, and is excluded
+from the total rather than counted as a pass. When anything was skipped the
+summary reads `N suites, M tests, K could not run`, so a test count quoted from
+this gate cannot be read as covering a suite that never executed.
 
 `python/void-transport` runs under the system interpreter and executes on an
-ordinary checkout. `apps/appwrite-mcp` needs the `mcp` SDK and is `UNRUN`
-until that virtual environment exists. Both are run in CI by the `hosted-mcp`
-job, which provisions Python 3.14 and installs the SDK from `requirements.txt`.
-That job has never executed on a pushed commit, so no result is claimed for it.
-A release report that quotes this gate must say which of the two ran.
+ordinary checkout. This suite is local-only. A release report must say which
+local suites ran.
 
-The same workflow gained an `apple` job that runs both Swift packages and the
-`VOID` scheme on the iOS simulator, on a `macos-latest` runner, with derived
-data outside the checkout. That job was written on a darwin host and has
-never been executed by GitHub Actions, so no result is claimed for it here.
-Until a push runs it, the Apple evidence remains the local machine results
-recorded in `docs/RELEASE-1.0.1-MATRIX.md` and nothing newer.
+Historical note: the former workflow also defined an `apple` job for both
+Swift packages and the `VOID` scheme on an iOS simulator. No result was claimed
+for that retired hosted job. Current Apple evidence remains the local machine
+results recorded in `docs/RELEASE-1.0.1-MATRIX.md`; hosted status is not a gate.
 
 If a released artifact fails verification, stop rollout. Deprecate the bad npm
 version and ship a corrected version rather than replacing it. Restore the last

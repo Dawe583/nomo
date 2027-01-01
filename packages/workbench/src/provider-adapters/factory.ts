@@ -10,6 +10,7 @@ import type {
   ProviderTransport,
 } from "./types.ts";
 import { OpenAIResponsesAdapter } from "./openai-responses.ts";
+import { ChatGptProvider } from "../chatgpt.ts";
 import { AzureOpenAIResponsesAdapter } from "./openai-responses.ts";
 import { GoogleGenerativeAIAdapter } from "./google-generative-ai.ts";
 import { BedrockConverseStreamAdapter } from "./bedrock-converse-stream.ts";
@@ -50,12 +51,42 @@ function blockedProviderApi(config: ProviderConfig | ProviderAdapterConfig): Blo
 
 
 
+function typedAnthropicBaseUrl(baseUrl: string): string {
+  try {
+    const endpoint = new URL(baseUrl);
+    const hostname = endpoint.hostname.toLowerCase().replace(/\.$/, "");
+    if (
+      endpoint.protocol === "https:" &&
+      hostname === "api.anthropic.com" &&
+      !endpoint.port &&
+      !endpoint.username &&
+      !endpoint.password &&
+      !endpoint.search &&
+      !endpoint.hash &&
+      ["", "/"].includes(endpoint.pathname)
+    ) {
+      // The manifest pins the API origin, while the Messages transport itself
+      // serves `/v1/messages` and `/v1/models`. Legacy configs already carry
+      // the versioned base URL; typed descriptors need the same resolution.
+      return `${endpoint.origin}/v1`;
+    }
+  } catch {
+    // Let the provider constructor report malformed URLs.
+  }
+  return baseUrl;
+}
+
 export function createProviderClient(
   config: ProviderConfig | ProviderAdapterConfig,
   request: typeof fetch = fetch,
   settings: Partial<HarnessSettings> | (() => HarnessSettings) = {},
   dependencies: ProviderAdapterDependencies = {},
 ): ProviderClient {
+  // ChatGPT sign-in keeps its tokens outside the profile and refreshes them.
+  if (!("auth" in config) && config.providerId === "chatgpt") {
+    if (!dependencies.chatGptDirectory) throw new Error("ChatGPT sign-in is not available here.");
+    return new ChatGptProvider(dependencies.chatGptDirectory, request, settings);
+  }
   const blockedApi = blockedProviderApi(config);
   if (blockedApi) {
     throw new Error(`Provider API ${blockedApi} is unavailable: ${PROVIDER_API_BLOCKERS[blockedApi].reason}`);
@@ -102,7 +133,7 @@ export function createProviderClient(
   }
   const normalized = adapterConfig
     ? normalizeProviderConfig({
-        baseUrl: config.baseUrl,
+        baseUrl: config.transport === "anthropic-messages" ? typedAnthropicBaseUrl(config.baseUrl) : config.baseUrl,
         apiKey: config.auth.kind === "api-key" ? config.auth.apiKey : "",
         providerId: config.providerId,
         api: config.transport,

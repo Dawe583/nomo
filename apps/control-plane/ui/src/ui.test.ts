@@ -101,3 +101,12 @@ test("in-flight calls show the unknown-until-confirmed note", () => {
   // carries the same scope note as the stop dialog.
   assert.match(pages, /Calls already dispatched upstream stay unknown until their result confirms\./);
 });
+
+test("the ledger banner reloads its own cached scope when the workspace changes", () => {
+  // The verifier reads its cache on mount. Its identity must follow the
+  // workspace query, not unrelated filters on the ledger feed.
+  assert.match(
+    pages,
+    /<LedgerVerify\s+key=\{"ledger-verify:"\s*\+\s*query\}\s+query=\{query\}/,
+  );
+});

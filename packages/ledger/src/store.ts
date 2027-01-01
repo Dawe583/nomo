@@ -13,12 +13,13 @@
  * the JSONL implementation the free tier and the test suite run on.
  */
 
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { FileHandle } from "node:fs/promises";
-
 import type { KeyProvider, LedgerStore } from "./index.ts";
-import { GENESIS_PREV, canonicalJson, entryHash } from "./canonical.ts";
+
+import { GENESIS_PREV, assertJsonEvidenceLexemes, canonicalJson, entryHash, utf8Evidence } from "./canonical.ts";
+import { LEDGER_READ_MAX_BYTES, LEDGER_READ_MAX_ENTRIES } from "./read-limits.ts";
 import { readLedgerReason } from "./attribution.ts";
 import { readLedgerReversal, reversalFinding } from "./reversal.ts";
 import { sha256Hex, verifySignature } from "./sign.ts";
@@ -52,6 +53,39 @@ export type JsonlEntry = {
 };
 
 export type JsonlReceipt = JsonlEntry;
+
+/** The only reward ledger schema this binary can interpret. */
+export const REWARD_RECORD_SCHEMA_V1 = "nomo.reward.v1";
+export type RewardRecordSchema = typeof REWARD_RECORD_SCHEMA_V1;
+
+export type RewardRecordSchemaRead =
+  | { readonly kind: "legacy" }
+  | { readonly kind: "supported"; readonly schema: RewardRecordSchema }
+  | { readonly kind: "unknown-version"; readonly detail: string };
+
+/**
+ * Read the reward schema marker without making schema-less history invalid.
+ * Legacy chain bodies predate the marker and are not reward records at this
+ * layer. Once a body does name `nomo.reward`, only the exact supported version
+ * may pass: a later version is evidence this binary cannot interpret, not a
+ * v1 record to guess at. The detail is JSON quoted and bounded because the
+ * stored field is hostile terminal input.
+ */
+export function readRewardRecordSchema(body: unknown, seq: number): RewardRecordSchemaRead {
+  if (typeof body !== "object" || body === null) return { kind: "legacy" };
+  const schema = (body as Record<string, unknown>).schema;
+  if (
+    typeof schema !== "string" ||
+    (schema !== "nomo.reward" && !schema.startsWith("nomo.reward."))
+  )
+    return { kind: "legacy" };
+  if (schema === REWARD_RECORD_SCHEMA_V1) return { kind: "supported", schema };
+  const bounded = schema.length > 96 ? `${schema.slice(0, 93)}...` : schema;
+  return {
+    kind: "unknown-version",
+    detail: `entry ${seq} carries unknown reward schema version ${JSON.stringify(bounded)}`,
+  };
+}
 
 export interface JsonlStoreOptions {
   /** Directory holding <workspace>.jsonl. Defaults to ~/.nomo/ledger. */
@@ -93,6 +127,10 @@ type FileState = {
   inFlight: Promise<void> | null;
 };
 
+// Store objects using this module instance may target the same file. Keep
+// their append queue shared; cross-process coordination remains unsupported.
+const fileStates = new Map<string, FileState>();
+
 /**
  * Where workspace ledger files live.
  *
@@ -130,26 +168,21 @@ export function jsonlStore(
   const dir = options.dir ?? ledgerDir(options.env);
   const file = (workspace: string): string => join(dir, `${sanitizeWorkspace(workspace)}.jsonl`);
 
-  // Appends serialize per workspace. The read-tail-then-write sequence is
-  // not atomic: two appends racing in one process both read the same tail
-  // and mint the same seq, and the chain forks silently. The store is the
-  // only writer, so one in-process queue per workspace file closes the
-  // window without a filesystem lock broker. The queue is released as soon as
-  // the bytes are written, because holding it across the fsync is exactly what
-  // stops the next append from joining the sync in flight.
-  const states = new Map<string, FileState>();
-  const stateFor = (workspace: string): FileState => {
-    const existing = states.get(workspace);
+  // Appends serialize per file across every store instance using this module.
+  // The queue is released after bytes are written so later appends can join
+  // the fsync in flight without reading a stale tail.
+  const stateFor = (path: string): FileState => {
+    const existing = fileStates.get(path);
     if (existing !== undefined) return existing;
     const created: FileState = { lock: Promise.resolve(), written: 0, synced: 0, inFlight: null };
-    states.set(workspace, created);
+    fileStates.set(path, created);
     return created;
   };
   const withTailLock = async <T>(
-    workspace: string,
+    path: string,
     run: (state: FileState) => Promise<T>,
   ): Promise<{ state: FileState; value: T }> => {
-    const state = stateFor(workspace);
+    const state = stateFor(path);
     const previous = state.lock;
     const next = previous.catch(() => {}).then(() => run(state));
     state.lock = next;
@@ -160,7 +193,7 @@ export function jsonlStore(
       // append that arrives later starts a fresh group, which costs one sync
       // it would have shared and can never cost a fork: the chain order was
       // already decided under the lock this append just released.
-      if (state.lock === next && state.inFlight === null) states.delete(workspace);
+      if (state.lock === next && state.inFlight === null) fileStates.delete(path);
     }
   };
 
@@ -249,7 +282,7 @@ export function jsonlStore(
     // static import would close a cycle the package resolves at run time.
     const { signingPreimage } = await import("./index.ts");
     const preimage = signingPreimage(signer.alg, keyId, hash);
-    const signature = await signer.sign(preimage);
+    const signature = await signer.sign(preimage, keyId);
     const entry: JsonlEntry = {
       workspace,
       seq,
@@ -283,7 +316,7 @@ export function jsonlStore(
       // The lock is per workspace file: the tail that decides the next seq
       // lives in one file, so appends to different workspaces can still
       // interleave safely. Only the serialisation runs under it.
-      const { state, value } = await withTailLock(workspace, (held) =>
+      const { state, value } = await withTailLock(resolve(file(workspace)), (held) =>
         appendInner(body, held),
       );
       try {
@@ -298,8 +331,14 @@ export function jsonlStore(
       if (!(await assertPrivateDirectoryIfPresent(dir, "ledger directory", true)))
         return;
       const text = await readOrEmpty(file(workspace));
-      for (const line of text.split("\n")) {
+      let entries = 0;
+      for (const rawLine of text.split("\n")) {
+        const line = rawLine.trim();
         if (line === "") continue;
+        if (entries >= LEDGER_READ_MAX_ENTRIES)
+          throw new Error(`ledger file ${file(workspace)} exceeds the ${LEDGER_READ_MAX_ENTRIES} entry read limit`);
+        entries += 1;
+        assertJsonEvidenceLexemes(line, `ledger file ${file(workspace)} entry ${entries}`);
         yield JSON.parse(line) as JsonlEntry;
       }
     },
@@ -325,6 +364,9 @@ export function jsonlStore(
         // A record that claims a reason must carry a reason this reader can
         // vouch for. An entry with no attribution at all is not this failure:
         // that is a pre-attribution entry, and it still verifies.
+        const rewardSchema = readRewardRecordSchema(entry.body, entry.seq);
+        if (rewardSchema.kind === "unknown-version")
+          return { ok: false, checked, reason: `schema: ${rewardSchema.detail}` };
         const reason = readLedgerReason(entry.body, entry.seq);
         if (reason.kind === "malformed")
           return { ok: false, checked, reason: `attribution: ${reason.detail}` };
@@ -406,10 +448,10 @@ function workspaceOf(body: unknown): string {
 }
 
 /**
- * How much of the file the tail read looks at before it gives up and reads the
- * whole thing. An entry is one line, so a healthy ledger's last entry is
- * always inside one window; a file whose last line is longer than this, or a
- * body larger than the window, is read in full rather than guessed at.
+ * How much of the file the tail read looks at before it widens the window. An
+ * entry is one line, so a healthy ledger's last entry is always inside one
+ * window. The window never grows past the shared ledger read ceiling: a
+ * hostile final line must be refused, not buffered without bound.
  */
 const TAIL_WINDOW_BYTES = 64 * 1024;
 
@@ -418,9 +460,11 @@ const TAIL_WINDOW_BYTES = 64 * 1024;
  * the tail to find the next seq, so reading the whole ledger here made append
  * cost grow with the ledger and made N appends cost O(N squared) in bytes read.
  *
- * A trailing fragment with no newline is a record another writer has not
- * finished writing. It is skipped rather than parsed, which is the same chain
- * the reader would see after the writer's own crash.
+ * A file that does not end in a newline is refused rather than skipped. The
+ * append-only format cannot resume after a trailing fragment without either
+ * rewriting the fragment or concatenating the next JSON object onto it, and
+ * both destroy the evidence the store exists to preserve. A crash therefore
+ * becomes an operator-visible repair decision, never a silent forked append.
  */
 async function lastEntry(file: string): Promise<JsonlReceipt | null> {
   let handle: FileHandle;
@@ -432,35 +476,65 @@ async function lastEntry(file: string): Promise<JsonlReceipt | null> {
   }
   try {
     const { size } = await handle.stat();
+    if (size === 0) return null;
+    const terminal = Buffer.allocUnsafe(1);
+    await handle.read(terminal, 0, 1, size - 1);
+    if (terminal[0] !== 0x0a)
+      throw new Error(`ledger file ${file} does not end at a line boundary; refusing to append to a possibly truncated entry`);
     let window = Math.min(TAIL_WINDOW_BYTES, size);
+    const windowLimit = Math.min(size, LEDGER_READ_MAX_BYTES);
     for (;;) {
       const buffer = Buffer.allocUnsafe(window);
       await handle.read(buffer, 0, window, size - window);
-      // The text between the last two newlines is the final line the file
-      // finished; anything after the last newline is a fragment.
-      const text = buffer.toString("utf8");
-      const end = text.lastIndexOf("\n");
-      const line = end < 0 ? "" : text.slice(text.lastIndexOf("\n", end - 1) + 1, end);
-      if (line !== "") {
+      // The bytes between the last two newlines are the final line the file
+      // finished. Newline is ASCII and cannot occur inside a UTF-8 multibyte
+      // sequence, so byte offsets are safe here; only the candidate line is
+      // decoded, because the window itself may begin in the middle of a code
+      // point from an earlier line.
+      //
+      // Blank lines are stepped over, the same way read() skips them. Taking a
+      // trailing blank line for an empty ledger would restart the chain at
+      // genesis on top of the records already there.
+      let end = buffer.lastIndexOf(0x0a);
+      let start = end <= 0 ? -1 : buffer.lastIndexOf(0x0a, end - 1);
+      while (start >= 0 && isBlank(buffer.subarray(start + 1, end))) {
+        end = start;
+        start = end === 0 ? -1 : buffer.lastIndexOf(0x0a, end - 1);
+      }
+      const rawLine = end < 0 ? Buffer.alloc(0) : buffer.subarray(start + 1, end);
+      if (rawLine.length !== 0) {
         try {
-          return JSON.parse(line) as JsonlReceipt;
+          const line = utf8Evidence(rawLine, `ledger file ${file} tail`).trim();
+          if (line !== "") {
+            assertJsonEvidenceLexemes(line, `ledger file ${file} tail`);
+            return JSON.parse(line) as JsonlReceipt;
+          }
         } catch (error) {
           // A line that is not JSON is a corrupt tail, not a short window:
-          // only a full read can tell those apart.
+          // only a wider read can tell those apart.
           if (window >= size) throw error;
         }
       }
       if (window >= size) return null;
-      window = Math.min(size, window * 2);
+      if (window >= windowLimit)
+        throw new Error(`ledger file ${file} tail exceeds the ${LEDGER_READ_MAX_BYTES} byte read limit`);
+      window = Math.min(windowLimit, window * 2);
     }
   } finally {
     await handle.close();
   }
 }
 
+function isBlank(line: Uint8Array): boolean {
+  return line.every((byte) => byte === 0x20 || byte === 0x09 || byte === 0x0d);
+}
+
 async function readOrEmpty(file: string): Promise<string> {
   try {
-    return (await readPrivateFile(file, "ledger file")).toString("utf8");
+    return utf8Evidence(
+      await readPrivateFile(file, "ledger file", LEDGER_READ_MAX_BYTES),
+      `ledger file ${file}`,
+    );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;

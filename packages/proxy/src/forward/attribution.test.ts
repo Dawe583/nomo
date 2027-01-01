@@ -50,7 +50,7 @@ async function record(
 ): Promise<LedgerEntryInput[]> {
   const written: LedgerEntryInput[] = [];
   const policy = loaded();
-  await interceptCall(call, {
+  const verdict = await interceptCall(call, {
     classify: () => classified(tone),
     policy: (policyCall) => decide(policy, policyCall),
     policyDigest: () => policyDigest(policy.policy),
@@ -65,8 +65,8 @@ async function record(
         ruleIndex: 2,
         rationale: "needs a human",
         args: call.args,
-        heldAt: 1,
-        expiresAt: 1 + seconds * 1000,
+        heldAt: Date.now(),
+        expiresAt: Date.now() + seconds * 1000,
         notify: ["cli"],
       },
     }),
@@ -74,6 +74,9 @@ async function record(
       written.push(entry);
     },
   });
+  // The approved path settles after an async operation-digest recheck, so the
+  // records it writes exist only once the hold promise resolves.
+  if (verdict.kind === "hold") await verdict.promise;
   return written;
 }
 

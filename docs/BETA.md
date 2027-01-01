@@ -5,10 +5,10 @@
 > record; the handbook is the operating guide.
 
 **Scope update (2026-10-27):** No desktop application is part of the current
-Harness goal. Use the local web interface or CLI from a private source checkout.
-Do not run historical desktop build or install steps below. Existing
-`apps/desktop` files and historical evidence remain unchanged; they are not part
-of the remaining acceptance plan. OpenAI compatibility means outbound provider
+Harness goal. Use the local web interface or CLI from a source checkout.
+Do not run historical desktop build or install steps below. `apps/desktop` was
+removed from the repository in December 2026; the historical evidence below is
+kept as a record and is not part of the remaining acceptance plan. OpenAI compatibility means outbound provider
 connections, not an inbound OpenAI API server.
 
 
@@ -24,19 +24,20 @@ Current capability summary (14 September 2026):
 | Cross-system time rewind | Planned | Illustrations are not a shipped universal recovery feature |
 
 See [recovery coverage](RECOVERY-COVERAGE.md) for exact adapter requirements.
-The [public demo](https://void-tui.vercel.app/) operates only on isolated demo
+The [public demo](https://nomo-vercel-services.vercel.app/) operates only on isolated demo
 documents, with no access to the visitor's computer or connected accounts.
 
 ## Installing and updating on a machine
 
-For a fresh install, clone the private repository into the default install tree
+For a fresh install, clone the public repository into the default install tree
 and run its installer:
 
-git clone --depth 1 https://github.com/Dawe583/void.git "$HOME/.local/share/nomo-cli" &&
+```sh
+git clone --depth 1 https://github.com/Dawe583/nomo.git "$HOME/.local/share/nomo-cli" &&
 bash "$HOME/.local/share/nomo-cli/scripts/install-nomo.sh"
 ```
 
-This needs existing Git credentials and repository read access. The installer
+The repository is public, so the clone needs no Git credentials. The installer
 reuses this checkout. `bash scripts/install-nomo.sh --help` prints its contract.
 
 What it does, in order:
@@ -59,15 +60,15 @@ The installer does not change your shell profile. Add `$HOME/.local/bin` to
 launcher without opening the TUI. `NOMO_HOME` is read by both installer and
 launcher, so a custom tree needs no script edit.
 
-The repository is private, so a first-run clone needs credentials the machine
-already holds: a `gh auth login`, a git credential helper, or an SSH remote.
-Verified 2026-10-02: the repository reports `private: true` over the GitHub
-API. With no access, `git clone` prints its own refusal and the script stops
-there under `set -e`, before the dependency install and before the launcher is
+The repository is public, so a first-run clone needs no Git credentials. If the
+clone fails, `git clone` prints its own refusal and the script stops there
+under `set -e`, before the dependency install and before the launcher is
 written, so nothing is left half-installed. The exit code on that path is
 git's own rather than the installer's documented 1, because `set -e` propagates
 whatever `git clone` returned; a caller branching on the installer's documented
-codes should treat any nonzero value as failure.
+codes should treat any nonzero value as failure. Historical note: the
+2026-10-02 verification recorded the repository as `private: true` over the
+GitHub API; that is no longer the case.
 
 There is no published tarball and no registry entry to install from. Every
 workspace manifest is private, which is why the install is a clone plus a
@@ -162,15 +163,15 @@ hosted app requires a public HTTPS provider and cannot reach localhost.
 
 No desktop build or desktop install is part of the current beta path.
 
-## Private web and CLI beta tester guide
+## Web and CLI beta tester guide
 
-This repository is private. Testers need repository read access from its owner.
-There is no published package or desktop download. The supported test path uses
-a source checkout and the local web interface or CLI.
+This repository is public. There is no published package or desktop download.
+The supported test path uses a source checkout and the local web interface or
+CLI.
 
 ### Supported install prerequisites
 
-- Git access to the private repository, Node.js 24 or newer, and pnpm.
+- A clone of the public repository, Node.js 24 or newer, and pnpm.
 - `scripts/install-nomo.sh` installs the source-based CLI launcher and
   dependencies. It does not install a desktop app.
 - To use the local browser interface, run `pnpm gui` from the checkout or
@@ -180,21 +181,19 @@ a source checkout and the local web interface or CLI.
 
 1. Use a fresh OS account or disposable test machine. Do not remove an existing
    NOMO installation or reuse a workspace with real data.
-2. Clone the private repository with the command above after the owner grants
-   read access; run the source installer.
+2. Clone the public repository with the command above; no credentials are
+   needed. Run the source installer.
 3. Start the local web interface from the installed source tree with
    `cd "${NOMO_HOME:-$HOME/.local/share/nomo-cli}" && pnpm gui`. Open the local
    URL shown by the server. Do not configure a provider key, sign in, or connect
    an MCP server for the first check.
 4. Confirm the local web interface and Settings open, the provider stays
    disconnected, and built-in local documents work.
-5. Report only a reproducible, sanitized issue through the private form below.
+5. Report only a reproducible, sanitized issue through an owner-designated local feedback path. There is no hosted issue form or automatic feedback channel in the current beta.
 
-### Private feedback process
+### Historical private feedback process
 
-Submit manually through the [private beta feedback issue form](https://github.com/Dawe583/void/issues/new?template=feedback.yml). The repository is private; submitted issues are visible to repository collaborators, and GitHub displays the reporter's account to them. The form does not ask for a name or email. Do not submit if that visibility is unsuitable.
-
-This process adds no analytics, telemetry, automatic upload, diagnostic collection, or feedback server. A tester chooses what to type and submits it to the repository issue tracker. No other feedback address or private channel is documented. If GitHub does not let your role create an issue, do not send feedback or diagnostics elsewhere; request issue access through the same private repository access path that granted your repo access.
+The former repository issue form was retired. Do not direct testers to it or to an alternate hosted channel. This section is retained only as historical process context.
 
 The form asks for:
 
@@ -299,6 +298,16 @@ backfill that would otherwise be refused by them, and re-enables them in the
 same transaction. Skipping it leaves the server writing a column the database
 does not have, and every cloud read fails until it is applied. See
 [account ownership](ACCOUNT-OWNERSHIP.md).
+
+Two follow-up migrations close holes the first one does not touch, and both are
+idempotent and safe to run against a live database in any pause window:
+`cloud/0002-immutable-function-search-path.sql` pins the immutability trigger
+function's search path so it cannot resolve cloud tables through a caller's
+search_path, and `cloud/0003-append-only-truncate.sql` adds statement-level
+triggers that refuse TRUNCATE on the append-only tables, which the row-level
+UPDATE/DELETE triggers never fire for. Existing deployments should apply both;
+databases provisioned from the current `cloud/schema.sql` already carry the
+final shape and running the migrations there is a no-op.
 
 NOMO has no default provider and no default model. Configure `NVIDIA_API_KEY`
 or `DASHSCOPE_API_KEY` in the local runtime environment, then use the explicit

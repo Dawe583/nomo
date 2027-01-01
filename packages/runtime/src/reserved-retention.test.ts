@@ -299,6 +299,31 @@ test("a deny records the denied stage and leaves every artifact in place", async
   ]);
 });
 
+test("a truthy nonboolean approval leaves every artifact in place", async (t) => {
+  const f = await fixture(t);
+  const kept = await f.put("kept");
+  await f.age(kept, 60_000);
+  await assert.rejects(
+    collectReservedVaultGarbage({
+      workspace: WORKSPACE,
+      journal: f.journal,
+      vault: f.vault,
+      operationId: "gc-truthy",
+      agentId: "agent",
+      runId: "run",
+      policy: AGE_POLICY,
+      clock: () => new Date(BASE),
+      authorize: async () => "yes" as unknown as boolean,
+    }),
+    /denied/,
+  );
+  assert.equal(await f.read(kept), "kept");
+  assert.deepEqual(stages(await f.events("gc-truthy")), [
+    "received",
+    "denied",
+  ]);
+});
+
 test("an invalid identity refuses before the journal opens", async (t) => {
   const f = await fixture(t);
   await assert.rejects(

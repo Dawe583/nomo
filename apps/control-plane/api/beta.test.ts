@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { matchesToken, authorizedRemote } from './auth.ts';
-import { localApprovals } from './local-approvals.ts';
+import { LOCAL_OPERATOR_IDENTITY, localApprovals } from './local-approvals.ts';
 import { ApprovalBroker } from '../../../packages/policy/src/approvals.ts';
 import { HoldQueue } from '../../../packages/policy/src/hold.ts';
 import { listenControlPlane } from './server.ts';
@@ -52,12 +52,14 @@ test('standalone HTTP decision reaches the proxy broker through durable state', 
     const pending = await (await fetch(`${origin}/api/approvals`)).json() as { approvals: unknown[] };
     assert.equal(pending.approvals.length, 1);
     assert.doesNotMatch(JSON.stringify(pending), /decisionToken/);
-    const response = await fetch(`${origin}/api/approvals/${hold.holdId}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'denied', by: 'beta-test' }) });
+    const response = await fetch(`${origin}/api/approvals/${hold.holdId}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'denied', by: 'beta-test', reason: 'beta denial' }) });
     assert.deepEqual(await response.json(), { ok: true, result: { queued: true } });
     assert.equal(queue.list().length, 1);
     broker.consumeDecisions();
     const result = await waiting;
-    assert.deepEqual(result.outcome, { kind: 'released', release: { kind: 'denied', by: 'beta-test' } });
+    // The local deployment has no user-to-user auth: the server records the
+    // identity source it actually checked, never the caller's label.
+    assert.deepEqual(result.outcome, { kind: 'released', release: { kind: 'denied', by: LOCAL_OPERATOR_IDENTITY } });
     assert.equal(queue.list().length, 0);
   } finally { await server.close(); broker.close(); await rm(dir, { recursive: true, force: true }); }
 });

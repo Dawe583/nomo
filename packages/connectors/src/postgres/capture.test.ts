@@ -53,4 +53,21 @@ describe("captureBeforeImage", () => {
     assert.deepEqual(await listCascadeTables(exec, "public.orders"), ["public.order_items"]);
     assert.equal(exec.queries[0]?.params[0], "public.orders");
   });
+  test("a primary key column named __proto__ survives capture as an own property", async () => {
+    const exec = new FakeExecutor({ "public.orders": [JSON.parse('{"__proto__":"7","status":"draft"}')] });
+    const image = await captureBeforeImage(exec, parseStatement("update public.orders set status = 'paid' where id = 1"), {
+      tables: [{ table: "public.orders", primaryKey: ["__proto__"] }],
+    });
+    assert.equal(Object.hasOwn(image.rows[0]!.key, "__proto__"), true);
+    assert.equal(JSON.stringify(image.rows[0]!.key), '{"__proto__":"7"}');
+  });
+  test("a numeric primary key that is not a safe integer refuses the capture", async () => {
+    const exec = new FakeExecutor({ "public.orders": [{ id: 9007199254740992, status: "draft" }] });
+    await assert.rejects(
+      captureBeforeImage(exec, parseStatement("update public.orders set status = 'paid' where id = 1"), {
+        tables: [{ table: "public.orders", primaryKey: ["id"] }],
+      }),
+      /unsafe numeric primary key/,
+    );
+  });
 });

@@ -51,7 +51,12 @@ substitution, turn it off.
 
 The four wrong examples above are the only permitted occurrences of those two
 characters in the repository, because a rule that cannot show the character it
-forbids is not stated unambiguously. A whole-tree check therefore excludes this
+forbids is not stated unambiguously. A second, separate
+exception exists: the eight NOMO/YC historical strategy records under
+`docs/strategy/` are byte-bound to an encrypted manifest, so the whole-tree gate
+exempts only their exact pinned bytes - a record whose bytes change by even one
+character becomes a violation again, and the gate verifies every pin on each
+run. A whole-tree check therefore excludes this
 one file:
 
 ```

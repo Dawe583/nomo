@@ -11,7 +11,7 @@ export function neighbors(
   depth: number,
 ): TaintNeighborhood {
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`taint depth must be a non-negative integer: got ${JSON.stringify(depth)}.`);
-  if (!graph.nodes.has(digest)) return { nodes: [], edges: [] };
+  if (!graph.nodes.has(digest)) throwUnknownDigest();
 
   const outgoing = outgoingEdges(graph.edges);
   const queued: Array<{ readonly digest: string; readonly depth: number }> = [
@@ -39,7 +39,7 @@ export function neighbors(
 }
 
 export function blastRadiusFromTaint(graph: TaintGraph, digest: string): number {
-  if (!graph.nodes.has(digest)) return 0;
+  if (!graph.nodes.has(digest)) throwUnknownDigest();
 
   const outgoing = outgoingEdges(graph.edges);
   const queued = [digest];
@@ -57,7 +57,7 @@ export function blastRadiusFromTaint(graph: TaintGraph, digest: string): number 
 
 export function pathToRoot(graph: TaintGraph, digest: string): TaintNeighborhood {
   const target = graph.nodes.get(digest);
-  if (target === undefined) return { nodes: [], edges: [] };
+  if (target === undefined) throwUnknownDigest();
 
   const incoming = incomingEdges(graph.edges);
   const queued: Array<{ readonly digest: string; readonly edges: readonly TaintEdge[] }> = [
@@ -77,6 +77,13 @@ export function pathToRoot(graph: TaintGraph, digest: string): TaintNeighborhood
   }
 
   return { nodes: [target], edges: [] };
+}
+
+function throwUnknownDigest(): never {
+  // An absent start node is unknown evidence, not evidence of zero impact.
+  // Returning an empty neighbourhood here would make a bad digest and an
+  // isolated record indistinguishable downstream.
+  throw new Error("taint graph does not contain the requested digest");
 }
 
 function outgoingEdges(edges: readonly TaintEdge[]): Map<string, TaintEdge[]> {

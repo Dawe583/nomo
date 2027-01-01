@@ -9,8 +9,11 @@ import { dataDir } from "../../../packages/ledger/src/paths.ts";
 import { devKeyProvider, sha256Hex } from "../../../packages/ledger/src/sign.ts";
 import { entryHash } from "../../../packages/ledger/src/canonical.ts";
 import { jsonlStore } from "../../../packages/ledger/src/store.ts";
-import { listenControlPlane, type ApprovalBroker, type PendingApproval } from "./server.ts";
-import { Workbench } from "../../../packages/workbench/src/index.ts";
+import { listenControlPlane, standaloneControlPlaneHost, type ApprovalBroker, type PendingApproval } from "./server.ts";
+import {
+  ProjectWorkspaceEvidenceError,
+  Workbench,
+} from "../../../packages/workbench/src/index.ts";
 import type { AgentRunner } from "../../../packages/workbench/src/agent-runners/agent-runner.ts";
 import { PROJECT_WORKSPACE_LIMITS } from "../../../packages/workbench/src/project-workspace.ts";
 import {
@@ -31,6 +34,18 @@ type FeedBody = {
 };
 
 const workspace = "default";
+
+test("standalone HTTP listener stays loopback when remote auth is configured", () => {
+  const token = "t".repeat(32);
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token }), "127.0.0.1");
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token, NOMO_CONTROL_HOST: "127.0.0.1" }), "127.0.0.1");
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token, NOMO_CONTROL_HOST: "::1" }), "::1");
+  assert.throws(
+    () => standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token, NOMO_CONTROL_HOST: "0.0.0.0" }),
+    /must be a loopback address/,
+  );
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_HOST: "0.0.0.0" }), "127.0.0.1");
+});
 
 async function seedLedger(count = 2): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "void-control-plane-api-"));
@@ -106,7 +121,10 @@ test("project workspace API reviews and applies one exact local file change", as
     await rm(dataDirectory, { recursive: true, force: true });
     await rm(projectRoot, { recursive: true, force: true });
   });
-  const workbench = new Workbench({ NOMO_DATA_DIR: dataDirectory });
+  const workbench = new Workbench({
+    NOMO_DATA_DIR: dataDirectory,
+    NOMO_PERMISSION_MODE: "normal",
+  });
   await withServer(
     "unused.jsonl",
     async (origin) => {
@@ -201,6 +219,55 @@ test("project workspace API reviews and applies one exact local file change", as
         body: JSON.stringify({ path: "src/main.ts", digest: diffBody.digest }),
       });
       assert.equal(applied.status, 200);
+      const appliedBody = (await applied.json()) as { alreadyApplied: boolean };
+      assert.equal(appliedBody.alreadyApplied, false);
+      const repeatBody = JSON.stringify({
+        path: "src/main.ts",
+        digest: diffBody.digest,
+      });
+      const repeated = await fetch(`${origin}/api/project-workspace/apply`, {
+        method: "POST",
+        headers: local,
+        body: repeatBody,
+      });
+      assert.equal(repeated.status, 200);
+      assert.equal(
+        ((await repeated.json()) as { alreadyApplied: boolean }).alreadyApplied,
+        true,
+        "an idempotent repeat is reported as already applied",
+      );
+      await writeFile(join(projectRoot, "src/main.ts"), "tampered\n");
+      const conflicted = await fetch(`${origin}/api/project-workspace/apply`, {
+        method: "POST",
+        headers: local,
+        body: repeatBody,
+      });
+      assert.equal(conflicted.status, 409);
+      await writeFile(join(projectRoot, "src/main.ts"), "after\n");
+
+      // One signed record per direct operator apply, in a per-root chain. It
+      // names the relative path, root digest, change digest and outcome, and
+      // never stores file content or an absolute path (decision 10).
+      const ledgerWorkspace = `project-${confirmed.project.rootDigest.replace(/^sha256:/, "")}`;
+      const chain = await workbench.ledger(ledgerWorkspace);
+      const records = (chain?.entries ?? []).map(
+        (entry) => entry.body as Record<string, unknown>,
+      );
+      assert.deepEqual(records.map((record) => record.decision), [
+        "project-workspace:applied",
+        "project-workspace:already-applied",
+        "project-workspace:conflict",
+      ]);
+      const signed = JSON.stringify(records);
+      assert.ok(!signed.includes(projectRoot), "the signed record carries no absolute path");
+      for (const content of ["before\n", "after\n", "tampered"]) {
+        assert.ok(!signed.includes(content), "the signed record carries no file content");
+      }
+      assert.match(signed, /src\/main\.ts/);
+      for (const record of records) {
+        assert.match(String(record.argsDigest), /^sha256:[a-f0-9]{64}$/);
+        assert.equal((record.approvedBy as string), "operator");
+      }
       const missingDigest = await fetch(`${origin}/api/project-workspace/apply`, {
         method: "POST",
         headers: local,
@@ -268,7 +335,10 @@ test("project workspace API rejects invalid roots and file limits without activa
     await rm(nonGitRoot, { recursive: true, force: true });
     await rm(largeRoot, { recursive: true, force: true });
   });
-  const workbench = new Workbench({ NOMO_DATA_DIR: dataDirectory });
+  const workbench = new Workbench({
+    NOMO_DATA_DIR: dataDirectory,
+    NOMO_PERMISSION_MODE: "normal",
+  });
   await withServer(
     "unused.jsonl",
     async (origin) => {
@@ -295,7 +365,10 @@ test("project workspace API rejects invalid roots and file limits without activa
 test("project workspace routes reject a hostile origin even with the control token", async (t) => {
   const dataDirectory = await mkdtemp(join(tmpdir(), "nomo-project-api-auth-"));
   t.after(() => rm(dataDirectory, { recursive: true, force: true }));
-  const workbench = new Workbench({ NOMO_DATA_DIR: dataDirectory });
+  const workbench = new Workbench({
+    NOMO_DATA_DIR: dataDirectory,
+    NOMO_PERMISSION_MODE: "normal",
+  });
   await withServer(
     "unused.jsonl",
     async (origin) => {
@@ -498,14 +571,14 @@ describe("control plane API", () => {
         ).sort(),
         [
           "omp:google-vertex/anthropic-messages:blocked:13:true",
-          "omp:google-vertex/openai-completions:blocked:7:true",
+          "omp:google-vertex/openai-completions:blocked:6:true",
           "omp:kimi-code/openai-completions:blocked:7:true",
           "omp:muse-code/openai-responses:blocked:5:true",
         ].sort(),
       );
       assert.equal(
         blockedModelGroups?.reduce((sum, group) => sum + group.modelIds.length, 0),
-        32,
+        31,
       );
       assert.ok(
         blockedModelGroups?.every(group => group.reason.length > 0 && group.evidence.length > 0),
@@ -1381,7 +1454,7 @@ describe("control plane API", () => {
       const response = await fetch(`${origin}/feed.html`);
       assert.equal(response.status, 200);
       assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
-      assert.match(await response.text(), /VOID Call Feed/);
+      assert.match(await response.text(), /NOMO Call Feed/);
     });
   });
 
@@ -1466,8 +1539,38 @@ describe("control plane API", () => {
       assert.deepEqual(await response.json(), { ok: true, result: { status: "approved" } });
       assert.deepEqual(decisions, [{
         holdId: "hold-1",
-        decision: { kind: "approved", by: "operator", reason: "reviewed blast radius" },
+        // A loopback decision records the one local identity the server can
+        // derive, not the caller-supplied label.
+        decision: { kind: "approved", by: "local-operator", reason: "reviewed blast radius" },
       }]);
+    }, { approvals });
+  });
+
+  test("includes a file-broker pending hold in the approvals history", async () => {
+    // The GUI inbox reads `history=true`. A proxy hold lives in the file broker
+    // and never enters the workbench's own record, so the history response has
+    // to merge the broker's pending queue or the operator cannot see, and
+    // decide, a call the terminal already surfaces.
+    const ledgerPath = await seedLedger(1);
+    const hold: PendingApproval = {
+      holdId: "file-hold-1",
+      call: { tool: "postgres.row.delete", klass: "r3" },
+      expiresAt: Date.now() + 60_000,
+      status: "pending",
+    };
+    const approvals: ApprovalBroker = {
+      listPending: () => [hold],
+      decide: () => ({ queued: true }),
+    };
+    await withServer(ledgerPath, async (origin) => {
+      const response = await fetch(`${origin}/api/approvals?history=true`);
+      assert.equal(response.status, 200);
+      const body = await response.json() as {
+        approvals: PendingApproval[];
+        total: number;
+      };
+      assert.equal(body.total, 1);
+      assert.deepEqual(body.approvals, [hold]);
     }, { approvals });
   });
 });
@@ -1506,7 +1609,7 @@ test("local API rejects rebinding and cross-origin reads and decisions", async (
     assert.equal(decisions, 0);
     const allowed = await fetch(`${origin}/api/approvals/h1/decision`, {
       method: "POST", headers: { origin, "sec-fetch-site": "same-origin", "content-type": "application/json" },
-      body: JSON.stringify({ kind: "denied", by: "local operator" }),
+      body: JSON.stringify({ kind: "denied", by: "local operator", reason: "same-origin denial" }),
     });
     assert.equal(allowed.status, 200);
     assert.equal(decisions, 1);
@@ -1603,6 +1706,108 @@ test("the overview carries the fleet view fields for one registered agent", asyn
   }, { workbench });
 });
 
+
+test("session API binds bounded harnessEval identity and refuses malformed attribution", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "nomo-api-eval-attribution-"));
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === "https://fixture.test/v1/models")
+      return Response.json({ data: [{ id: "fixture-model" }] });
+    return Response.json({
+      choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }],
+    });
+  };
+  const workbench = new Workbench({ NOMO_DATA_DIR: dataDir }, fetcher);
+  t.after(async () => {
+    await workbench.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await workbench.configure({
+    baseUrl: "https://fixture.test/v1",
+    apiKey: "fixture-private-key-never-expose",
+  });
+  const harnessEval = {
+    caseId: "api-case",
+    variantId: "sha256:" + "a".repeat(64),
+    run: 1,
+  };
+  await withServer("unused.jsonl", async (origin) => {
+    const post = (body: unknown) => fetch(`${origin}/api/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const createdResponse = await post({
+      prompt: "write the eval note",
+      model: "fixture-model",
+      harnessEval,
+    });
+    assert.equal(createdResponse.status, 201);
+    const created = await createdResponse.json() as {
+      session: { id: string; workspace: string; harnessEval?: unknown };
+    };
+    assert.deepEqual(created.session.harnessEval, harnessEval);
+
+    await workbench.recordHarnessReward(created.session.id, {
+      caseId: harnessEval.caseId,
+      variantId: harnessEval.variantId,
+      baselineVariantId: null,
+      changedAxis: null,
+      passed: true,
+      guardrails: { deny_rate: 0 },
+      costUsd: 0.001,
+      latencyMs: 100,
+      approvalMs: "unmeasured",
+      weights: { breach: 0.5, cost: 1, latency: 0.001 },
+    });
+    const proof = await workbench.ledger(created.session.workspace);
+    const reward = proof?.entries
+      .map((entry) => entry.body as Record<string, unknown>)
+      .filter((body) => body.tool === "harness.reward")
+      .at(-1);
+    assert.ok(reward, "the attributed session must write the reward");
+    assert.deepEqual(reward.harnessEval, harnessEval);
+    assert.equal(reward.prompt, undefined);
+    assert.equal(reward.args, undefined);
+    assert.equal(reward.result, undefined);
+
+    const invalid = await post({
+      prompt: "write the eval note",
+      model: "fixture-model",
+      harnessEval: { ...harnessEval, run: 0 },
+    });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: "invalid_session_eval" });
+
+    const keyed = await post({
+      prompt: "idempotent eval prompt",
+      model: "fixture-model",
+      idempotencyKey: "eval-key-1",
+      harnessEval,
+    });
+    assert.equal(keyed.status, 201);
+    const keyedSession = (await keyed.json() as { session: { id: string } }).session;
+    const same = await post({
+      prompt: "idempotent eval prompt",
+      model: "fixture-model",
+      idempotencyKey: "eval-key-1",
+      harnessEval,
+    });
+    assert.equal(same.status, 201);
+    assert.equal((await same.json() as { session: { id: string } }).session.id, keyedSession.id);
+    const changed = await post({
+      prompt: "idempotent eval prompt",
+      model: "fixture-model",
+      idempotencyKey: "eval-key-1",
+      harnessEval: { ...harnessEval, run: 2 },
+    });
+    assert.equal(changed.status, 409);
+    const changedBody = await changed.json() as { error?: string; message?: string };
+    assert.equal(changedBody.error, "session_not_started");
+    assert.match(changedBody.message ?? "", /Idempotency key belongs to another request/);
+  }, { workbench });
+});
+
 test("a decided approval records the approval event with its verdict", async () => {
   const decisions: Array<Record<string, unknown>> = [];
   await withServer("unused.jsonl", async (origin) => {
@@ -1669,7 +1874,7 @@ test("registering an agent emits agent_started", async () => {
         id: "fleet-fixture-agent",
         name: "FleetFixture",
         systemPrompt: "fixture",
-        allowedTools: ["void_workspace_list"],
+        allowedTools: ["nomo_workspace_list"],
         policyProfile: "default",
         maxTurns: 5,
         maxContextTokens: 4096,
@@ -1754,6 +1959,17 @@ test("provider model capability lookup is manifest-bound and fails closed on sou
         tools: true,
         contextWindow: 1_050_000,
         maxTokens: 128_000,
+        reasoningControl: {
+          enabled: {
+            status: "unknown",
+            reason: "No source-backed reasoning control is known for this provider transport and model.",
+          },
+          disabled: {
+            status: "unknown",
+            reason: "No source-backed reasoning-off state is known for this provider transport and model.",
+          },
+          evidence: "NOMO reasoning-control registry: no exact provider documentation row.",
+        },
       });
 
       const conflicting = await lookup(cerebras.id, "gemma-4-31b");
@@ -1774,6 +1990,192 @@ test("provider model capability lookup is manifest-bound and fails closed on sou
     workbench.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("session reasoning control is validated, immutable input and honestly refused when unsupported", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "nomo-api-reasoning-"));
+  const messageBodies: Array<Record<string, unknown>> = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith("https://api.anthropic.com/v1/models")) {
+      return Response.json({
+        data: [
+          { id: "claude-sonnet-5-5", type: "model" },
+          { id: "claude-haiku-5-5", type: "model" },
+          { id: "fixture-model", type: "model" },
+        ],
+        has_more: false,
+        last_id: "fixture-model",
+      });
+    }
+    if (url === "https://api.anthropic.com/v1/messages") {
+      messageBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      const events = [
+        { type: "message_start", message: { content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ];
+      return new Response(
+        events
+          .map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+          .join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    throw new Error(`fixture fetcher must not be called for ${url}`);
+  };
+  const workbench = new Workbench({ NOMO_DATA_DIR: dataDir }, fetcher);
+  t.after(async () => {
+    await workbench.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await workbench.configure({
+    baseUrl: "https://api.anthropic.com/v1",
+    apiKey: "fixture-private-key-never-expose",
+    kind: "anthropic",
+  });
+  await withServer("unused.jsonl", async (origin) => {
+    const post = (body: unknown) => fetch(`${origin}/api/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    for (const reasoning of [
+      "enabled",
+      {},
+      { mode: "adaptive" },
+      { mode: "enabled", effort: "high" },
+    ]) {
+      const invalid = await post({
+        prompt: "reasoning validation",
+        model: "claude-sonnet-5-5",
+        reasoning,
+      });
+      assert.equal(invalid.status, 400, JSON.stringify(reasoning));
+      const invalidBody = await invalid.json() as { error?: string; message?: string };
+      assert.equal(invalidBody.error, "invalid_reasoning");
+      assert.equal(typeof invalidBody.message, "string");
+    }
+
+    const unsupported = await post({
+      prompt: "reasoning validation",
+      model: "fixture-model",
+      reasoning: { mode: "enabled" },
+    });
+    assert.equal(unsupported.status, 409);
+    const unsupportedBody = await unsupported.json() as {
+      error?: string;
+      support?: { enabled?: { status?: string } };
+    };
+    assert.equal(unsupportedBody.error, "reasoning_unsupported");
+    assert.equal(unsupportedBody.support?.enabled?.status, "unknown");
+
+    const created = await post({
+      prompt: "reasoning validation",
+      model: "claude-sonnet-5-5",
+      reasoning: { mode: "enabled" },
+    });
+    assert.equal(created.status, 201);
+    const createdBody = await created.json() as {
+      session: { id: string; reasoning?: unknown };
+    };
+    assert.deepEqual(createdBody.session.reasoning, { mode: "enabled" });
+
+    const reasoningContinuation = await fetch(`${origin}/api/sessions/${createdBody.session.id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        prompt: "continuation must not retune reasoning",
+        reasoning: { mode: "disabled" },
+      }),
+    });
+    assert.equal(reasoningContinuation.status, 400);
+    assert.deepEqual(await reasoningContinuation.json(), {
+      error: "reasoning_unsupported",
+      message: "Reasoning control is fixed for a session. Patch the session after the active run settles instead of sending reasoning with a continuation.",
+    });
+
+    assert.deepEqual(messageBodies[0]?.thinking, { type: "adaptive", display: "summarized" });
+
+    const disabled = await post({
+      prompt: "reasoning disabled validation",
+      model: "claude-haiku-5-5",
+      reasoning: { mode: "disabled" },
+    });
+    assert.equal(disabled.status, 201);
+    assert.deepEqual(messageBodies[1]?.thinking, { type: "disabled" });
+
+    const restored = workbench.get(createdBody.session.id);
+    assert.equal(restored?.reasoning?.mode, "enabled");
+
+    for (let attempt = 0; attempt < 200 && workbench.get(createdBody.session.id)?.status === "running"; attempt++) {
+      await new Promise<void>(resolve => setTimeout(resolve, 5));
+    }
+    assert.notEqual(workbench.get(createdBody.session.id)?.status, "running");
+
+    const patch = (body: unknown) => fetch(`${origin}/api/sessions/${createdBody.session.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    const invalidPatch = await patch({ reasoning: { mode: "adaptive" } });
+    assert.equal(invalidPatch.status, 400);
+    assert.deepEqual(await invalidPatch.json(), {
+      error: "invalid_reasoning",
+      message: "Reasoning control must contain exactly mode: provider-default, enabled or disabled.",
+    });
+
+    const unsupportedPatch = await patch({ reasoning: { mode: "disabled" } });
+    assert.equal(unsupportedPatch.status, 409);
+    const unsupportedPatchBody = await unsupportedPatch.json() as {
+      error?: string;
+      support?: { disabled?: { status?: string } };
+    };
+    assert.equal(unsupportedPatchBody.error, "reasoning_unsupported");
+    assert.equal(unsupportedPatchBody.support?.disabled?.status, "unsupported");
+
+    const providerDefaultPatch = await patch({ reasoning: { mode: "provider-default" } });
+    assert.equal(providerDefaultPatch.status, 200);
+    const patched = await providerDefaultPatch.json() as {
+      session: { reasoning?: unknown };
+    };
+    assert.deepEqual(patched.session.reasoning, { mode: "provider-default" });
+    assert.equal(workbench.get(createdBody.session.id)?.reasoning?.mode, "provider-default");
+  }, { workbench });
+});
+
+test("provider model capabilities disclose source-backed reasoning control support", async () => {
+  const anthropic = CONFIGURABLE_PROVIDER_DESCRIPTORS.find(
+    descriptor =>
+      descriptor.providerId === "anthropic" &&
+      descriptor.transport === "anthropic-messages" &&
+      descriptor.models.includes("claude-sonnet-5-5"),
+  );
+  assert.ok(anthropic);
+  await withServer("unused.jsonl", async origin => {
+    const response = await fetch(
+      `${origin}/api/provider/model-capabilities?${new URLSearchParams({ descriptorId: anthropic.id, modelId: "claude-sonnet-5-5" })}`,
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json() as {
+      reasoningControl?: {
+        enabled?: { status?: string };
+        disabled?: { status?: string };
+        evidence?: string;
+      };
+    };
+    assert.equal(body.reasoningControl?.enabled?.status, "supported");
+    assert.equal(body.reasoningControl?.disabled?.status, "unsupported");
+    assert.match(
+      body.reasoningControl?.evidence ?? "",
+      /platform\.claude\.com\/docs\/en\/build-with-claude\/thinking/,
+    );
+  });
 });
 
 test("AgentRunner API exposes safe metadata and enforces one exact consent before start", async (t) => {
@@ -2553,4 +2955,408 @@ test("OpenAI chat disconnect cancels only its Workbench run", { timeout: 5_000 }
     assert.equal(completed.status, "cancelled");
     assert.equal(workbench.list().length, 1);
   }, { workbench });
+});
+
+test("decision input is bounded before it reaches durable evidence", async () => {
+  const ledgerPath = await seedLedger(1);
+  const decideCalls: unknown[] = [];
+  const approvals: ApprovalBroker = {
+    pending: () => [],
+    decide(holdId, decision) {
+      decideCalls.push({ holdId, decision });
+      return { status: "approved" };
+    },
+  };
+  await withServer(ledgerPath, async (origin) => {
+    const post = (body: unknown) =>
+      fetch(`${origin}/api/approvals/hold-1/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    // An overlong or control-carrying identity or reason is the same shape
+    // refusal as a missing one: it never reaches the broker.
+    for (const body of [
+      { kind: "approved", by: "x".repeat(161) },
+      { kind: "approved", by: "   " },
+      { kind: "approved", by: "ope\x00rator" },
+      { kind: "approved", by: "ope\x1brator" },
+      { kind: "approved", by: "operator", reason: "x".repeat(2001) },
+      { kind: "approved", by: "operator", reason: "bad\x07reason" },
+      { kind: "approved", by: "operator", reason: "bad\x9creason" },
+    ]) {
+      const response = await post(body);
+      assert.equal(response.status, 400, JSON.stringify(body).slice(0, 60));
+      assert.deepEqual(await response.json(), { error: "invalid_decision" });
+    }
+    assert.deepEqual(decideCalls, [], "a refused decision reached the broker");
+    // Prose whitespace and boundary lengths stay legal.
+    const fine = await post({ kind: "approved", by: "x".repeat(160), reason: `line one\nline two\t${"x".repeat(1982)}` });
+    assert.equal(fine.status, 200);
+    assert.equal(decideCalls.length, 1);
+  }, { approvals });
+});
+
+test("a local denial without a reason is refused before it reaches the broker", async () => {
+  const ledgerPath = await seedLedger(1);
+  const decideCalls: unknown[] = [];
+  const approvals: ApprovalBroker = {
+    pending: () => [],
+    decide(holdId, decision) {
+      decideCalls.push({ holdId, decision });
+      return { status: "denied" };
+    },
+  };
+  await withServer(ledgerPath, async (origin) => {
+    const post = (body: unknown) =>
+      fetch(`${origin}/api/approvals/hold-1/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    for (const body of [
+      { kind: "denied", by: "operator" },
+      { kind: "denied", by: "operator", reason: "" },
+      { kind: "denied", by: "operator", reason: "   " },
+    ]) {
+      const response = await post(body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.deepEqual(await response.json(), { error: "invalid_decision" });
+    }
+    assert.deepEqual(decideCalls, [], "a denial without a reason reached the broker");
+    const denied = await post({ kind: "denied", by: "operator", reason: "wrong file" });
+    assert.equal(denied.status, 200);
+    assert.deepEqual(decideCalls, [{
+      holdId: "hold-1",
+      decision: { kind: "denied", by: "local-operator", reason: "wrong file" },
+    }]);
+  }, { approvals });
+});
+
+test("a malformed hold id encoding is a bad request, not a server fault", async () => {
+  const ledgerPath = await seedLedger(1);
+  await withServer(ledgerPath, async (origin) => {
+    const response = await fetch(`${origin}/api/approvals/%zz/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "approved", by: "operator" }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "invalid_decision" });
+  }, { approvals: { pending: () => [], decide: () => ({}) } as ApprovalBroker });
+});
+
+test("a decision the broker refuses is a conflict, not an internal error", async () => {
+  const ledgerPath = await seedLedger(1);
+  await withServer(ledgerPath, async (origin) => {
+    const response = await fetch(`${origin}/api/approvals/hold-gone/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "approved", by: "operator" }),
+    });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { error: "decision_refused" });
+  }, {
+    approvals: {
+      pending: () => [],
+      decide: () => { throw new Error('no pending hold matches "hold-gone"'); },
+    } as ApprovalBroker,
+  });
+});
+
+test("a decision the broker does not record is a conflict, not a success", async () => {
+  const ledgerPath = await seedLedger(1);
+  await withServer(ledgerPath, async (origin) => {
+    const response = await fetch(`${origin}/api/approvals/hold-expired/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "approved", by: "operator" }),
+    });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { error: "decision_refused" });
+    const feed = (await fetch(origin + "/api/fleet/events").then((r) => r.json())) as {
+      items: Array<Record<string, unknown>>;
+    };
+    assert.equal(feed.items.some((item) => item.label === "approval decided"), false);
+  }, {
+    approvals: {
+      pending: () => [],
+      decide: () => false,
+    } as ApprovalBroker,
+  });
+});
+
+test("malformed JSON on the decision route is a bad request, not a server fault", async () => {
+  const ledgerPath = await seedLedger(1);
+  await withServer(ledgerPath, async (origin) => {
+    const response = await fetch(`${origin}/api/approvals/hold-1/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{not json",
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "invalid_decision" });
+  }, { approvals: { pending: () => [], decide: () => ({}) } as ApprovalBroker });
+});
+
+// --- Permission authority and approval identity over the real HTTP edge ---
+
+const HOLD_POLICY_TEXT = `version: 1
+rules:
+  - match: {}
+    decision: hold
+    seconds: 60
+    notify: [cli]
+    rationale: review the write
+`;
+
+/** A provider that requests one managed-document write, then finishes. */
+function writeCallProvider() {
+  let turn = 0;
+  const fetcher: typeof fetch = async (url, init) => {
+    if (String(url).endsWith("/models"))
+      return Response.json({ data: [{ id: "fixture" }] });
+    if (++turn > 1)
+      return Response.json({
+        choices: [{
+          message: { role: "assistant", content: "Done" },
+          finish_reason: "stop",
+        }],
+      });
+    const body = JSON.parse(String(init?.body)) as {
+      tools: Array<{ function: { name: string; description: string } }>;
+    };
+    const write = body.tools.find((item) =>
+      item.function.description.startsWith("nomo_workspace_write:"),
+    );
+    assert.ok(write, "the write tool must be in the catalog");
+    return Response.json({
+      choices: [{
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [{
+            id: "write-1",
+            type: "function",
+            function: {
+              name: write.function.name,
+              arguments: JSON.stringify({ path: "note", content: "requested" }),
+            },
+          }],
+        },
+        finish_reason: "tool_calls",
+      }],
+    });
+  };
+  return fetcher;
+}
+
+// The hold is produced by the real provider-driven run loop; poll the exposed
+// pending state instead of faking the run clock. The repo's TS lib target
+// predates `Promise.withResolvers`.
+const pollTick = () =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 5);
+  });
+
+async function pendingHoldFor(app: Workbench, sessionId: string) {
+  for (let attempt = 0; attempt < 2000; attempt++) {
+    const hold = app.pending().find((item) =>
+      item.holdId.startsWith(`${sessionId}:`)
+    );
+    if (hold) return hold;
+    await pollTick();
+  }
+  throw new Error("the run never reached a pending hold");
+}
+
+test("capabilities report the Workbench mode and a request-scoped project workspace flag", async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "nomo-capabilities-"));
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }));
+  const workbench = new Workbench({
+    NOMO_DATA_DIR: dataDirectory,
+    NOMO_PERMISSION_MODE: "read-only",
+  });
+  await withServer(
+    "unused.jsonl",
+    async (origin) => {
+      const response = await fetch(`${origin}/api/capabilities`);
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as Record<string, unknown>;
+      // The env below says normal; the injected Workbench is the authority.
+      assert.equal(body.permissionMode, "read-only");
+      assert.equal(body.permissionModeAuthority, "server");
+      assert.equal(body.documentEditing, false);
+      assert.equal(body.projectWorkspace, true);
+      assert.equal(body.projects, true);
+    },
+    { workbench, env: { NOMO_PERMISSION_MODE: "normal" } },
+  );
+});
+
+test("restricted mode refuses project mutations with the stable permission shape", async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "nomo-permission-api-data-"));
+  const projectRoot = await mkdtemp(join(tmpdir(), "nomo-permission-api-root-"));
+  await mkdir(join(projectRoot, "src"));
+  await writeFile(join(projectRoot, "src/main.ts"), "before\n");
+  execFileSync("git", ["init", "--quiet"], { cwd: projectRoot, stdio: "ignore" });
+  t.after(async () => {
+    await rm(dataDirectory, { recursive: true, force: true });
+    await rm(projectRoot, { recursive: true, force: true });
+  });
+  const workbench = new Workbench({
+    NOMO_DATA_DIR: dataDirectory,
+    NOMO_PERMISSION_MODE: "read-only",
+  });
+  await withServer(
+    "unused.jsonl",
+    async (origin) => {
+      const mutation = async (path: string, method: string, body: unknown) => {
+        const response = await fetch(`${origin}${path}`, {
+          method,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        assert.equal(response.status, 403, `${method} ${path}`);
+        assert.deepEqual(await response.json(), {
+          error: "permission_mode_blocks_mutation",
+        });
+      };
+      await mutation("/api/project-workspace/access", "POST", { path: projectRoot });
+      await mutation("/api/project-workspace/apply", "POST", {
+        path: "src/main.ts",
+        digest: "a".repeat(64),
+      });
+      await mutation("/api/project-workspace/workspace", "DELETE", {
+        rootDigest: `sha256:${"a".repeat(64)}`,
+      });
+      const revoke = await fetch(`${origin}/api/project-workspace`, {
+        method: "DELETE",
+      });
+      assert.equal(revoke.status, 200);
+      assert.deepEqual(await revoke.json(), { revoked: true });
+      // Nothing was copied or written.
+      assert.equal(await readFile(join(projectRoot, "src/main.ts"), "utf8"), "before\n");
+    },
+    { workbench },
+  );
+});
+
+test("a loopback decision on a Workbench hold records the server-derived local operator", async (t) => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "nomo-workbench-decision-"));
+  const policyPath = join(dataDirectory, "operator.yaml");
+  await writeFile(policyPath, HOLD_POLICY_TEXT);
+  const workbench = new Workbench(
+    {
+      NOMO_DATA_DIR: join(dataDirectory, "data"),
+      NOMO_POLICY_PATH: policyPath,
+      NOMO_PERMISSION_MODE: "normal",
+    },
+    writeCallProvider(),
+  );
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }));
+  await workbench.configure({ baseUrl: "https://fixture.test/v1", apiKey: "fixture" });
+  workbench.upsertAgent({
+    id: "policy-review",
+    name: "Policy review",
+    systemPrompt: "Write only through the reviewed tool.",
+    allowedTools: ["nomo_workspace_write"],
+    policyProfile: "operator",
+    maxTurns: 2,
+    maxContextTokens: 8192,
+  });
+  const session = await workbench.start(
+    "Write the reviewed note",
+    "fixture",
+    undefined,
+    undefined,
+    "policy-review",
+  );
+  const hold = await pendingHoldFor(workbench, session.id);
+  await withServer(
+    "unused.jsonl",
+    async (origin) => {
+      const response = await fetch(
+        `${origin}/api/approvals/${hold.holdId}/decision`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "approved", by: "attacker" }),
+        },
+      );
+      assert.equal(response.status, 200);
+      await workbench.settled();
+      const chain = await workbench.ledger(session.workspace);
+      const decision = (chain?.entries ?? [])
+        .map((entry) => entry.body as Record<string, unknown>)
+        .find((body) => body.decision === "hold:approved");
+      assert.ok(decision, "the approval writes its signed decision record");
+      assert.equal(
+        decision.approvedBy,
+        "local-operator",
+        "a loopback decision names the identity source the server checked, not the caller label",
+      );
+      assert.notEqual(decision.approvedBy, "attacker");
+    },
+    { workbench },
+  );
+});
+
+test("apply evidence failures return the outcome and whether bytes were written", async () => {
+  const outcomes = [
+    ["applied", true],
+    ["already-applied", false],
+    ["conflict", false],
+  ] as const;
+  for (const [outcome, sourceWritten] of outcomes) {
+    // A boundary fake: the route only needs `list` for construction and
+    // `applyProjectWorkspaceChange` for this request. Fault injection here is
+    // cheaper and more exact than making the real store fail mid-append.
+    const failing = {
+      list: () => [],
+      close: () => {},
+      applyProjectWorkspaceChange: async () => {
+        throw new ProjectWorkspaceEvidenceError(
+          "src/main.ts",
+          "a".repeat(64),
+          outcome,
+          sourceWritten,
+        );
+      },
+    } as unknown as Workbench;
+    await withServer(
+      "unused.jsonl",
+      async (origin) => {
+        const response = await fetch(`${origin}/api/project-workspace/apply`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            path: "src/main.ts",
+            digest: "a".repeat(64),
+          }),
+        });
+        assert.equal(response.status, 500, outcome);
+        assert.deepEqual(await response.json(), {
+          error: "project_workspace_evidence_failed",
+          sourceWritten,
+          outcome,
+        });
+      },
+      { workbench: failing },
+    );
+  }
+});
+
+test("overview counts pending proxy holds, and an unreadable queue reads unknown", async () => {
+  const ledger = await seedLedger();
+  const hold = (holdId: string) => ({ holdId, call: { tool: "postgres.row.delete", klass: "r3" }, expiresAt: Date.now() + 60_000, status: "pending" }) as unknown as PendingApproval;
+  await withServer(ledger, async (origin) => {
+    const overview = await fetch(origin + "/api/overview").then((r) => r.json()) as { pendingApprovals: unknown };
+    assert.equal(overview.pendingApprovals, 2);
+  }, { approvals: { pending: () => [hold("hold-a"), hold("hold-b")], decide: () => ({}) } });
+  await withServer(ledger, async (origin) => {
+    const response = await fetch(origin + "/api/overview");
+    assert.equal(response.status, 200);
+    assert.equal(((await response.json()) as { pendingApprovals: unknown }).pendingApprovals, null);
+  }, { approvals: { pending: () => { throw new Error("unreadable"); }, decide: () => ({}) } });
 });

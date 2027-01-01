@@ -14,7 +14,7 @@ on Vercel. `.env.prime-bridge` is ignored by Git and must have mode 0600:
 
 ```json
 {
-  "origin": "https://void-tui.vercel.app",
+  "origin": "https://nomo-vercel-services.vercel.app",
   "token": "workspace credential",
   "workerToken": "separate worker credential",
   "cwd": "/absolute/workspace",

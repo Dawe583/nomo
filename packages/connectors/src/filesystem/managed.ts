@@ -83,7 +83,7 @@ export function managedFilesystemAdapter(options: {
       if (!stat.isDirectory() || stat.isSymbolicLink())
         throw new Error(`Unsafe workspace parent ${JSON.stringify(parent)}.`);
     }
-    return join(root, path); //MUTATED
+    return join(root, path);
   }
   function parse(args: Json): Mutation {
     if (!args || Array.isArray(args) || typeof args !== "object")

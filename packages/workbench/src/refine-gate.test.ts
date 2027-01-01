@@ -142,6 +142,57 @@ test("nothing mined is the refusal that does the most work in practice", () => {
   assert.equal(decision.proceed === false && decision.reason, "nothing-new");
 });
 
+test("a settled proposal with no newer record refuses before the review", () => {
+  // The reviewer would be shown the same evidence and the same outcomes
+  // history, so the review would be asked the question the operator already
+  // answered. Refusing here is the same judgement without the spend.
+  const decision = cheapGate(
+    input({ settled: { settled: [{ settledSeq: 3, status: "rejected" }], latestSeq: 3 } }),
+  );
+  assert.equal(decision.proceed === false && decision.reason, "no-new-evidence-since-settled");
+  assert.equal(decision.proceed === false && decision.held, true);
+});
+
+test("one newer ledger record reopens a settled gate", () => {
+  const decision = cheapGate(
+    input({ settled: { settled: [{ settledSeq: 3, status: "rolled-back" }], latestSeq: 4 } }),
+  );
+  assert.equal(decision.proceed, true);
+});
+
+test("a newer mined candidate reopens a settled gate when the tail is unknown", () => {
+  // The candidates in the fixture derive from seqs 1, 2 and 3.
+  const decision = cheapGate(
+    input({ settled: { settled: [{ settledSeq: 2, status: "rejected" }] } }),
+  );
+  assert.equal(decision.proceed, true);
+});
+
+test("an unproven newest record does not refuse a review", () => {
+  // No tail and a candidate whose provenance is empty: absence is unproven,
+  // so the gate pays for the review rather than inventing evidence.
+  const decision = cheapGate(
+    input({
+      candidates: [{ ...entry("fs.write"), derivedFromSeq: [] }],
+      settled: { settled: [{ settledSeq: 3, status: "rejected" }] },
+    }),
+  );
+  assert.equal(decision.proceed, true);
+});
+
+test("disposal refuses a settled proposal with no newer record too", () => {
+  // The last boundary is still a boundary, and a re-ask there costs the same
+  // model call the screen exists to save.
+  const decision = cheapGate(
+    input({
+      surface: "dispose",
+      settled: { settled: [{ settledSeq: 3, status: "rejected" }], latestSeq: 3 },
+    }),
+  );
+  assert.equal(decision.proceed === false && decision.reason, "no-new-evidence-since-settled");
+  assert.equal(decision.proceed === false && decision.held, true);
+});
+
 test("disposal runs its review even below the turn interval", () => {
   // The session is ending and this is the last boundary there will be. The
   // cooldown still applies above it, so a dispose cannot double up on an

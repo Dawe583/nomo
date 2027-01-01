@@ -128,7 +128,16 @@ function rowKey(row: Readonly<Record<string, unknown>>, primaryKey: readonly str
   for (const column of primaryKey) {
     const value = row[column];
     if (value === undefined || value === null) throw new Error(`missing primary key value ${column}`);
-    key[column] = String(value);
+    // Refuse what JSON cannot carry exactly: a numeric primary key that is not
+    // a safe integer has already lost precision before it reached this process,
+    // so binding it would capture and restore a row the operator never named.
+    // A refused capture is honest; a wrong-row restore is not.
+    if (typeof value === "number" && !Number.isSafeInteger(value)) throw new Error(`unsafe numeric primary key value ${column}`);
+    // defineProperty, not assignment: a primary key column literally named
+    // `__proto__` assigned onto a plain object hits the inherited setter and
+    // silently vanishes, collapsing every row identity onto `{}` and stripping
+    // the column out of inverse WHERE clauses.
+    Object.defineProperty(key, column, { value: String(value), enumerable: true, writable: true, configurable: true });
   }
   return key;
 }

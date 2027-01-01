@@ -39,6 +39,33 @@ import type { HarnessEntry } from "./learned-harness.ts";
 export type GateSurface = "checkpoint" | "dispose";
 
 /**
+ * A refinement an operator already settled against the chain.
+ *
+ * Only the two statuses a reviewer must not re-ask appear here. An activation
+ * is standing work rather than an answer that forbids the question, and a
+ * pending proposal has not been settled at all.
+ */
+export type SettledRefinement = {
+  readonly settledSeq: number;
+  readonly status: "rejected" | "rolled-back";
+};
+
+/**
+ * What the caller knows about settled refinements and the chain tail.
+ *
+ * `latestSeq` is the newest record the chain holds, including records that
+ * were never mined into a candidate. A settlement record sits at
+ * `settledSeq`, so a chain whose tail is still that record carries no new
+ * evidence. The field is optional because a caller that cannot read the tail
+ * still has the candidates' provenance, and an unproven absence must not
+ * refuse a review.
+ */
+export type SettledEvidence = {
+  readonly settled: readonly SettledRefinement[];
+  readonly latestSeq?: number | null;
+};
+
+/**
  * The settings that decide whether refinement may run at all.
  *
  * Defaults match `prime-src` (`session_engine/refine.rs:39-72`) rather than
@@ -104,9 +131,16 @@ export type GateInput = {
    * whose trigger would never run, so it must never be armed. */
   readonly harnessStateAvailable: boolean;
   readonly surface: GateSurface;
+  /**
+   * Settled refinements and the chain tail, when the caller can read them.
+   * Optional: a caller that knows nothing about settlements pays for the
+   * review exactly as before, and the screen can only refuse when it can
+   * prove nothing newer exists.
+   */
+  readonly settled?: SettledEvidence;
 };
 
-export type GateRefusal = "not-armed" | "disabled" | "no-harness-state" | "in-flight" | "under-cooldown" | "too-soon" | "nothing-new";
+export type GateRefusal = "not-armed" | "disabled" | "no-harness-state" | "in-flight" | "under-cooldown" | "too-soon" | "nothing-new" | "no-new-evidence-since-settled";
 
 export type GateDecision =
   | { readonly proceed: true; readonly instructions: string }
@@ -120,7 +154,48 @@ const REFUSAL_TEXT: Record<GateRefusal, string> = {
   "under-cooldown": "the cooldown from the last attempt has not elapsed",
   "too-soon": "fewer settled turns than the configured interval",
   "nothing-new": "nothing has been mined since the last review",
+  "no-new-evidence-since-settled":
+    "an operator already settled a proposal derived from this evidence and no ledger record is newer than that decision",
 };
+
+/** The newest ledger sequence the gate can see.
+ *
+ * The chain tail is included because a refusal record that was never mined
+ * into a candidate is still new evidence, and the gate must open for it. A
+ * candidate's provenance is the fallback when the caller cannot read the
+ * tail. Null means the gate cannot prove what is newest, and an unproven
+ * absence must not refuse a review.
+ */
+function newestEvidenceSeq(input: GateInput): number | null {
+  const tail = input.settled?.latestSeq;
+  let newest: number | null = typeof tail === "number" && Number.isFinite(tail) ? tail : null;
+  for (const entry of input.candidates)
+    for (const seq of entry.derivedFromSeq)
+      if (Number.isInteger(seq) && (newest === null || seq > newest)) newest = seq;
+  return newest;
+}
+
+/**
+ * Whether a paid review could only re-ask a settled question.
+ *
+ * The reviewer is shown the same mined evidence and the same outcomes history
+ * as the round that produced the settled proposal. When no ledger record is
+ * newer than the last rejection or rollback, a review is being asked the
+ * question the operator already answered, and `repeatsSettledProposal` would
+ * refuse the resulting proposal after the model call. This is that judgement
+ * made before the spend, from records only.
+ */
+function noNewEvidenceSinceSettled(input: GateInput): boolean {
+  const settled = input.settled;
+  if (settled === undefined || settled.settled.length === 0) return false;
+  let lastSettled = -Infinity;
+  for (const outcome of settled.settled)
+    if (Number.isInteger(outcome.settledSeq) && outcome.settledSeq > lastSettled)
+      lastSettled = outcome.settledSeq;
+  if (!Number.isFinite(lastSettled)) return false;
+  const newest = newestEvidenceSeq(input);
+  return newest !== null && newest <= lastSettled;
+}
 
 /**
  * Decide whether to pay for a review.
@@ -155,6 +230,8 @@ export function cheapGate(input: GateInput): GateDecision {
     }
     if (input.hasPendingReview) return { proceed: true, instructions: "" };
     if (input.candidates.length === 0) return refuse("nothing-new", true);
+    if (noNewEvidenceSinceSettled(input))
+      return refuse("no-new-evidence-since-settled", true);
     return { proceed: true, instructions: "" };
   }
 
@@ -180,6 +257,8 @@ export function cheapGate(input: GateInput): GateDecision {
   // nothing left to wait for.
   if (!input.manual && input.settledTurns < input.gates.turnInterval) return refuse("too-soon", true);
   if (input.candidates.length === 0) return refuse("nothing-new", true);
+  if (noNewEvidenceSinceSettled(input))
+    return refuse("no-new-evidence-since-settled", true);
 
   return { proceed: true, instructions: "" };
 }

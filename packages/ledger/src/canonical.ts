@@ -14,6 +14,23 @@
  * offline verifier possible at WP-13.
  */
 
+
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Decode ledger evidence strictly. Node's lossy `Buffer.toString("utf8")`
+ * replaces malformed byte sequences with U+FFFD, so two different byte strings
+ * can become the same parsed body while the digest and signature still pass.
+ * JSON text is Unicode encoded as UTF-8; malformed UTF-8 is therefore not a
+ * ledger encoding variant, it is a corrupt file.
+ */
+export function utf8Evidence(bytes: Uint8Array, label = "JSON evidence"): string {
+  try {
+    return UTF8_DECODER.decode(bytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8`);
+  }
+}
 const SORTED_PAIRS = (a: [string, unknown], b: [string, unknown]): number =>
   a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
 
@@ -27,6 +44,186 @@ const MAX_DEPTH = 1000;
 
 export function canonicalJson(value: unknown): string {
   return canonicalize(value, new WeakSet(), 0);
+}
+
+/**
+ * Validate the two JSON lexical properties a hash-chain verifier cannot
+ * recover after `JSON.parse` has erased them.
+ *
+ * A JavaScript parser collapses duplicate object keys before any verifier can
+ * see them, and it rounds number lexemes into the nearest double. Both are
+ * safe in an application that trusts its input, and neither is safe in a
+ * ledger whose digest is supposed to detect edits to the bytes on disk: an
+ * attacker can add a discarded first key, or change digits inside the rounding
+ * bucket of a large number, while the parsed object and therefore the stored
+ * digest stay byte-for-byte identical. NOMO's writers emit numbers through
+ * `JSON.stringify`, so requiring the same shortest round-tripping spelling on
+ * read rejects those edits without rejecting honest history.
+ *
+ * The refusal is deliberately lexical and carries no input text: a ledger
+ * payload may contain secrets, and even a number can be an identifier an
+ * operator did not mean to print into a terminal.
+ */
+export function assertJsonEvidenceLexemes(text: string, label = "JSON value"): void {
+  let index = 0;
+
+  const invalid = (): never => {
+    throw new Error(`${label} is not valid JSON`);
+  };
+  const skipWhitespace = (): void => {
+    while (
+      text[index] === " " ||
+      text[index] === "\t" ||
+      text[index] === "\n" ||
+      text[index] === "\r"
+    )
+      index += 1;
+  };
+  const parseString = (): string => {
+    const start = index;
+    if (text[index] !== '"') invalid();
+    index += 1;
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code === 0x22) {
+        index += 1;
+        return text.slice(start, index);
+      }
+      if (code < 0x20) invalid();
+      if (code !== 0x5c) {
+        index += 1;
+        continue;
+      }
+      index += 1;
+      if (index >= text.length) invalid();
+      const escape = text[index];
+      if (
+        escape === '"' ||
+        escape === "\\" ||
+        escape === "/" ||
+        escape === "b" ||
+        escape === "f" ||
+        escape === "n" ||
+        escape === "r" ||
+        escape === "t"
+      ) {
+        index += 1;
+        continue;
+      }
+      if (escape !== "u") invalid();
+      for (let digit = 1; digit <= 4; digit += 1) {
+        if (!/^[0-9a-fA-F]$/.test(text[index + digit] ?? "")) invalid();
+      }
+      index += 5;
+    }
+    return invalid();
+  };
+  const parseLiteral = (literal: string): void => {
+    if (!text.startsWith(literal, index)) invalid();
+    index += literal.length;
+  };
+  const parseNumber = (): void => {
+    const start = index;
+    if (text[index] === "-") index += 1;
+    if (text[index] === "0") {
+      index += 1;
+    } else if (text[index] !== undefined && text[index]! >= "1" && text[index]! <= "9") {
+      index += 1;
+      while (text[index] !== undefined && text[index]! >= "0" && text[index]! <= "9")
+        index += 1;
+    } else {
+      invalid();
+    }
+    if (text[index] === ".") {
+      index += 1;
+      const firstDigit = index;
+      while (text[index] !== undefined && text[index]! >= "0" && text[index]! <= "9")
+        index += 1;
+      if (index === firstDigit) invalid();
+    }
+    if (text[index] === "e" || text[index] === "E") {
+      index += 1;
+      if (text[index] === "+" || text[index] === "-") index += 1;
+      const firstDigit = index;
+      while (text[index] !== undefined && text[index]! >= "0" && text[index]! <= "9")
+        index += 1;
+      if (index === firstDigit) invalid();
+    }
+    const token = text.slice(start, index);
+    const value = Number(token);
+    if (!Number.isFinite(value) || JSON.stringify(value) !== token)
+      throw new Error(`${label} carries a non-canonical or lossy number`);
+  };
+  const parseValue = (depth: number): void => {
+    if (depth > MAX_DEPTH)
+      throw new Error(`${label} nests deeper than ${MAX_DEPTH} levels`);
+    skipWhitespace();
+    const marker = text[index];
+    if (marker === '"') {
+      parseString();
+      return;
+    }
+    if (marker === "{") {
+      index += 1;
+      const keys = new Set<string>();
+      skipWhitespace();
+      if (text[index] === "}") {
+        index += 1;
+        return;
+      }
+      for (;;) {
+        skipWhitespace();
+        const encodedKey = parseString();
+        const key = JSON.parse(encodedKey) as string;
+        if (keys.has(key))
+          throw new Error(`${label} carries duplicate object keys`);
+        keys.add(key);
+        skipWhitespace();
+        if (text[index] !== ":") invalid();
+        index += 1;
+        parseValue(depth + 1);
+        skipWhitespace();
+        if (text[index] === ",") {
+          index += 1;
+          continue;
+        }
+        if (text[index] === "}") {
+          index += 1;
+          return;
+        }
+        invalid();
+      }
+    }
+    if (marker === "[") {
+      index += 1;
+      skipWhitespace();
+      if (text[index] === "]") {
+        index += 1;
+        return;
+      }
+      for (;;) {
+        parseValue(depth + 1);
+        skipWhitespace();
+        if (text[index] === ",") {
+          index += 1;
+          continue;
+        }
+        if (text[index] === "]") {
+          index += 1;
+          return;
+        }
+        invalid();
+      }
+    }
+    if (marker === "t") return parseLiteral("true");
+    if (marker === "f") return parseLiteral("false");
+    if (marker === "n") return parseLiteral("null");
+    parseNumber();
+  };
+
+  parseValue(0);
+  skipWhitespace();
+  if (index !== text.length) invalid();
 }
 
 /**
@@ -59,8 +256,15 @@ function canonicalize(value: unknown, seen: WeakSet<object>, depth: number): str
         throw new TypeError("reference cycle in ledger payload");
       seen.add(value as object);
       try {
-        if (Array.isArray(value))
+        if (Array.isArray(value)) {
+          for (let index = 0; index < value.length; index += 1)
+            if (!(index in value))
+              throw new TypeError("sparse arrays do not round trip through JSON");
           return `[${value.map((item) => canonicalize(item, seen, depth + 1)).join(",")}]`;
+        }
+        const prototype = Object.getPrototypeOf(value);
+        if (prototype !== Object.prototype && prototype !== null)
+          throw new TypeError("class instances do not round trip through JSON");
         const entries = Object.entries(value as Record<string, unknown>);
         entries.sort(SORTED_PAIRS);
         return `{${entries

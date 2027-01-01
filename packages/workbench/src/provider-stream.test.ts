@@ -54,13 +54,13 @@ test("stream preserves split UTF-8 and CRLF frames, text, tools and final usage"
     }) +
     "data: [DONE]\r\n\r\n";
   const provider = new CompatibleProvider(config, async (_url, init) => {
-    assert.equal(JSON.parse(String(init?.body)).model, "z-ai/glm-5.3-free");
+    assert.equal(JSON.parse(String(init?.body)).model, "fixture/model");
     assert.equal(JSON.parse(String(init?.body)).stream, true);
     return stream(text);
   });
   const deltas: string[] = [];
   const result = await provider.complete(
-    "z-ai/glm-5.3-free",
+    "fixture/model",
     [],
     [],
     new AbortController().signal,
@@ -150,6 +150,29 @@ test("stream redacts a secret split across provider chunks", async () => {
     output += t;
   });
   assert.equal(output, "Result [redacted] end");
+});
+test("stream keeps reasoning off the answer channel and redacts it", async () => {
+  const text =
+    frame({ choices: [{ delta: { content: "Answer " } }] }) +
+    frame({ choices: [{ delta: { reasoning_content: "checking fixture-" } }] }) +
+    frame({ choices: [{ delta: { reasoning: "secret now" } }] }) +
+    frame({ choices: [{ delta: { content: "done." }, finish_reason: "stop" }] }) +
+    "data: [DONE]\n\n";
+  const provider = new CompatibleProvider(config, async () => stream(text));
+  const answers: string[] = [];
+  const reasoning: string[] = [];
+  const reply = await provider.complete(
+    "m",
+    [],
+    [],
+    new AbortController().signal,
+    (delta) => { answers.push(delta); },
+    (delta) => { reasoning.push(delta); },
+  );
+
+  assert.equal(answers.join(""), "Answer done.");
+  assert.equal(reasoning.join(""), "checking [redacted] now");
+  assert.equal(reply.message.content, "Answer done.");
 });
 test("stream maps refusal deltas to assistant content and onDelta", async () => {
   const refusal = "I cannot help with that request.";

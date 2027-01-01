@@ -18,13 +18,13 @@ not prose.
 - [6. Connect a model provider](#6-connect-a-model-provider)
 - [7. Choose a surface](#7-choose-a-surface)
 - [8. The terminal interface](#8-the-terminal-interface)
-- [9. The web and desktop app](#9-the-web-and-desktop-app)
+- [9. The web app](#9-the-web-app)
 - [10. The command line](#10-the-command-line)
 - [11. Policy files](#11-policy-files)
 - [12. The ledger](#12-the-ledger)
 - [13. Undo and recovery](#13-undo-and-recovery)
 - [14. Hosting an MCP server](#14-hosting-an-mcp-server)
-- [15. The desktop applications](#15-the-desktop-applications)
+- [15. The desktop applications (removed)](#15-the-desktop-applications-removed)
 - [16. Platform differences](#16-platform-differences)
 - [17. Troubleshooting](#17-troubleshooting)
 - [18. Before you point this at production](#18-before-you-point-this-at-production)
@@ -151,6 +151,13 @@ node --version
 pnpm --version
 ```
 
+Clone the public repository:
+
+```sh
+git clone --depth 1 https://github.com/Dawe583/nomo.git
+cd nomo
+```
+
 From a Git checkout, install the workspace and link its `nomo` command:
 
 ```sh
@@ -166,6 +173,16 @@ current checkout's `nomo` command available from any directory:
 pnpm link --global
 nomo doctor
 ```
+
+The default terminal client is written in Rust and `pnpm install` does not build
+it. With a Rust toolchain (`cargo`) installed, build it once from the repository
+root:
+
+```sh
+pnpm tui:rs
+```
+
+Without `cargo`, use the TypeScript client with `nomo tui --frontend ts`.
 
 Repeat the link if you move the checkout or switch clones. From the repository
 root, `pnpm nomo`, `./nomo` on macOS/Linux, or `.\nomo.cmd` on Windows works
@@ -289,10 +306,6 @@ pnpm run check
 
 `pnpm run check` is the full typecheck plus every test suite. It should exit 0.
 
-The prebuilt desktop applications are on the download page linked from
-`README.md`. They bundle their own Node runtime, verified against a pinned
-official SHA-256, so the end user needs nothing installed.
-
 If `corepack enable` fails with a permissions error, you do not need it. Run
 `corepack pnpm <command>` instead, which uses the pinned package manager without
 writing a shim into your Node installation.
@@ -330,8 +343,12 @@ a bug.
 pnpm tui
 ```
 
+This needs the Rust client from section 4. Without it the command stops with
+`Rust frontend unavailable`; run `pnpm tui --frontend ts` instead.
+
 Type `/help` for the command list, `?` to reach the help tab, and `/status` to
-see what NOMO resolved. The mode indicator in the status bar always reads
+see what NOMO resolved. In the TypeScript client the mode indicator in the status
+bar always reads
 `local only, not enforced`; section 9 explains why that is not a defect in your
 setup.
 
@@ -361,19 +378,24 @@ export NVIDIA_API_KEY=...
 nomo tui
 ```
 
-NOMO reads no credential ahead of the one an operator chose. The TUI preset
-takes `NVIDIA_API_KEY` from the host environment, and the GUI Qwen preset takes
-`DASHSCOPE_API_KEY`; no other key reaches a provider in either surface. This is
-a choice an operator makes, not a default NOMO makes. The TUI says so directly:
-`Set NVIDIA_API_KEY in the host environment, then reopen NOMO. No key is
-accepted in chat.`
+A provider you connected yourself always wins. When none is connected, NOMO
+tries `NVIDIA_API_KEY`, then `DASHSCOPE_API_KEY` (Qwen), then `OPENAI_API_KEY`
+from the host environment. `OPENROUTER_API_KEY` makes OpenRouter appear among the
+configured providers without connecting it.
+
+**In the terminal.** Type `/connect` (also `/login` or `/providers`) in the
+default client, pick a provider and type the key into the masked field.
+`/connect anthropic` opens that field directly. The key is checked against the
+provider before it is saved, and a failed attempt keeps the previous setup.
+Anthropic is connected with an API key only. `/logout` is not available in this
+client yet; use `nomo tui --frontend ts`.
 
 **Stored, for an operator.** In the GUI, open **Settings**, then **Model
 provider**. Pick a preset, paste the key into the password field, press **Connect
 and validate**. The key is encrypted on the server and the field is cleared. The
 success notice is `Provider connected. The key is encrypted on the server.`
 
-**Never type a key into the chat.** The TUI refuses commands that look like
+**Never type a key into the chat.** The masked `/connect` field is not the chat. The TUI refuses commands that look like
 credential material, and the GUI has no field in the composer.
 
 When no credential resolves, the status badge reads **Setup required** and
@@ -382,11 +404,13 @@ provider, because a silent provider switch is exactly the failure an operator
 cannot see.
 
 The presets available in the GUI are NVIDIA NIM (`https://integrate.api.nvidia.com/v1`),
-OpenCode Zen, Pollinations (free, no key), TokenRouter, Puter (free, no key),
-Qwen (Alibaba DashScope), OpenRouter, Anthropic, Google Gemini, Groq, DeepSeek
-and the Vercel AI Gateway, plus Ollama and LM Studio, the two local endpoints,
-and a custom OpenAI-compatible endpoint. Both surfaces list the same presets;
-choosing one is what connects it. Provider
+OpenCode Zen, OpenCode Go, Pollinations (free, no key), TokenRouter, Puter (free,
+no key), Qwen (Alibaba DashScope), OpenRouter, Anthropic, Google Gemini, Groq,
+DeepSeek, the Vercel AI Gateway, Mistral, xAI, Together AI, Cerebras and
+Fireworks, plus Ollama and LM Studio, the two local endpoints, and a custom
+OpenAI-compatible endpoint. The terminal `/connect` picker offers the same list
+without NVIDIA NIM, Puter and the custom endpoint, and adds OpenAI with an API
+key. Provider
 status is one of: `Ready`, `Setup required`, `Rate limited` (with the earliest
 retry time), `Unavailable`.
 
@@ -395,13 +419,12 @@ number, NOMO prints `unknown`, never `$0.00`.
 
 ## 7. Choose a surface
 
-| Surface        | Start it                                 | Use it when                                                                                                   |
-| -------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Terminal (TUI) | `pnpm tui`                               | You live in a terminal, want the ledger adjacent, and want keyboard control. Full approval and recovery keys. |
-| Web app        | `pnpm gui`                               | You want a browser, a phone-sized layout, or the document and recovery review views.                          |
-| Desktop app    | `pnpm desktop:setup` then `pnpm desktop` | You want the desktop shell with bundled runtime and native key storage.                                       |
-| CLI            | `nomo <command>`                         | You are scripting, auditing, or checking state from another tool.                                             |
-| MCP host       | `nomo recovery serve --config <file>`    | Another agent is the caller and you want interception in front of its tools.                                  |
+| Surface        | Start it                              | Use it when                                                                                                   |
+| -------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Terminal (TUI) | `pnpm tui`                            | You live in a terminal, want the ledger adjacent, and want keyboard control. Full approval and recovery keys. |
+| Web app        | `pnpm gui`                            | You want a browser, a phone-sized layout, or the document and recovery review views.                          |
+| CLI            | `nomo <command>`                      | You are scripting, auditing, or checking state from another tool.                                             |
+| MCP host       | `nomo recovery serve --config <file>` | Another agent is the caller and you want interception in front of its tools.                                  |
 
 The TUI and the GUI are the same engine against the same workspace. Approvals
 resolved in one are visible in the other. The TUI has keys the GUI does not, and
@@ -412,7 +435,16 @@ the GUI has a document history view the TUI does not.
 `pnpm tui`, or `nomo tui`. Options: `--once` renders one static frame and exits
 (the one-shot render is always colourless), `--view <tab>`, `--session <id>`,
 `--data-dir <path>`, `--import-provider opencode:zen|opencode:tokenrouter`,
-`--project <path>`, `--skill <id>` (repeatable), and `--help`.
+`--project <path>`, `--skill <id>` (repeatable), `--frontend ts|rust`, and
+`--help`.
+
+There are two terminal clients. The Rust client is the default. The TypeScript
+client runs with `--frontend ts`, and NOMO switches to it by itself for `--once`,
+`--import-provider` and `--view mcp`. **Sections 8.1 to 8.6 describe the
+TypeScript client.** The Rust client shows panels over the chat instead of tabs
+and has its own keys: see `/keybindings` and `/discover` inside it, or the header
+of `packages/tui-rs/src/main.rs`. It answers some administration commands below
+with a notice that they are not available there.
 
 `--project` opens one operator-approved project: the workspace sees it through
 `nomo_project_exec`, a command that runs in a disposable, network-disabled
@@ -429,7 +461,21 @@ is inserted into the session as an immutable snapshot and is treated as
 untrusted project content, so it cannot widen tools or permissions. The
 operator is told, before any project data reaches the model, that project
 files, selected skill text, command arguments and command output may be sent
-to the configured model and kept in local session history.
+to the configured model and kept in local session history. Root-level
+`AGENTS.md` and `CLAUDE.md` are read from the protected baseline of that copy,
+with their SHA-256 digests, as untrusted project text rather than operator
+instructions. Files over 32 KiB, symlinks, non-UTF-8 text and digest mismatches
+are refused by name; the project confirmation and local API report what loaded
+and what was refused. A changed context digest requires reconfirmation after a
+restart instead of silently replacing text a restored session approved.
+
+An explicitly allowlisted profile may also use `nomo_project_read` and
+`nomo_project_search`, both R0. They read the current filtered `source/`, so
+they agree with what project exec changed and what the diff reports; they never
+read the original root or protected baseline. Traversal, protected paths,
+symlinks, binary files and invalid UTF-8 are refused. Read windows and literal
+search results are bounded to 32 KiB and say when more content exists. Writing
+still goes only through the R3 container tool.
 
 ### 8.1 The eleven tabs
 
@@ -450,27 +496,47 @@ Navigation and session: `/new [prompt]`, `/clear`, `/quit`, `/exit`,
 `/rename <title>`, `/archive`, `/bottom`, `/find <text>`, `/stop`, `/cancel`,
 `/branch [seq]`, `/retry [seq]`.
 
-Context and state: `/status`, `/context`, `/cost`, `/stats`, `/diff`, `/todos`,
-`/memory`, `/history`, `/config`, `/sources`, `/queue [resume]`, `/compact`,
-`/expand`, `/edit`, `/bottom`, `/theme <color|mono|motion|still|reset>`,
-`/keybindings`, `/command-palette`.
+Context and state: `/status`, `/context`, `/cost`, `/usage`, `/stats`, `/diff`,
+`/diff-next`, `/todos`, `/memory`, `/history`, `/config`, `/settings`,
+`/preset <level>`, `/sources`, `/queue [resume]`, `/compact`, `/expand`, `/edit`,
+`/bottom`, `/theme <color|mono|motion|still|reset>`, `/keybindings`,
+`/command-palette`, `/pet`.
 
 Workspace configuration: `/policy`, `/tools`, `/models`, `/permissions` (also
 `/mcp`), `/policy-file <connector-ID> <path-to-YAML>`, `/connector-file
 <path.json>`, `/test-connector <ID>`, `/hooks`, `/hook-file <path.json>`,
 `/projects`, `/project <ID|none>`, `/project-file <path.json>`, `/agents`,
-`/agent <ID>`, `/agent-file <path.json>`.
+`/agent <ID>`, `/agent-file <path.json>`, `/revoke-agent <ID>`.
 
 Providers: `/providers`, `/model <exact-ID>`, `/connect <source-ID>` (also
-`/login`), `/logout`.
+`/login`), `/logout`. `/role` lists model roles, `/role set NAME MODEL-ID`
+assigns a model to a role, `/role remove NAME` deletes one assignment.
+`/image path` selects a local PNG, JPEG, GIF or WebP for review, `/image remove
+[number|all]` discards selected images; files are sent only with a text
+prompt, after review and a Workbench capability check.
 
 Approval and recovery: `/approvals`, `/approve [hold-ID] [reason...]`, `/deny
 [hold-ID] [reason...]`, `/undo [operation-ID]`, `/rewind`, `/recovery [job-ID]`,
 `/verify`, `/document <path>`, `/attest`, `/export <ledger|chat|document>`.
 
-Setup and diagnostics: `/doctor`, `/init`, `/conformance`, `/harness
-<cloud|prime-agent>`. The two external agent binaries behind `/harness` are
-documented in `docs/AGENT-BINARIES.md`.
+Setup and diagnostics: `/doctor`, `/init`, `/conformance`, `/health`,
+`/discover`, `/harness <cloud|prime-agent>`. The two external agent binaries
+behind `/harness` are documented in `docs/AGENT-BINARIES.md`.
+
+`/usage` is measured model usage, `/diff-next` steps to the next outstanding
+operation in the same filtered diff list, `/settings` opens the interactive
+settings surface, and `/pet` controls only the terminal companion display.
+`/preset <level>` applies one of six harness levels (`low`, `medium`, `high`,
+`xhigh`, `max`, `absolute`) to every numeric harness limit through the same
+validated patch path the settings panel edits; bare `/preset` reports the level
+the current values match, or `custom`. A preset is a whole profile, so it is
+refused when combined with individual limits. The HTTP route and the web
+Settings page offer the same levels.
+`/health` opens the measured subsystem status and `/discover` groups commands by
+operator task. `/revoke-agent <ID>` opens the local revocation review: it stops
+that agent's local sessions, drops local grants and writes signed evidence on
+this Workbench only. It is not a fleet-wide revocation, because NOMO has no node
+inventory or acknowledgement barrier.
 
 The harness itself: `/harness scores` shows what the harness measured,
 `/harness review` asks for a review now, and `/harness approve <digest>` and
@@ -592,8 +658,60 @@ figures are under `/cost`.
 
 `/compact` states `Token savings are unknown. No provider summarization is
 promised.` and then confirms that the transcript and the ledger are preserved.
+A run also compacts on its own: once a conversation holds
+`autoCompactMessages` messages (150 by default, 0 switches it off), or an agent
+profile's context budget would refuse the next request, the run asks the
+conversation's own model for a summary of the dropped turns and continues
+instead of ending at the 200-message cap. The summary is labelled as untrusted
+history, never as instructions, and the event log shows
+`Context compacted automatically.`
 
-## 9. The web and desktop app
+The model can replace its working plan through `nomo_plan_update`, an R0 tool
+with at most 50 items and the states `pending`, `in_progress` and `done`. The
+complete plan is returned as the tool result, persisted on the session view and
+exposed by `GET /api/sessions/:id`. Invalid replacements leave the prior plan
+unchanged; a plan is descriptive and never widens tools or permissions.
+
+`nomo_delegate` spawns one child through the same governed path as `/subagent`.
+It is an R1 call and the default policy holds it even in a session without an
+agent profile. The signed spawn record precedes child creation, and the child
+receives only a subset of its parent's tools. Model delegation is depth one:
+children do not inherit the delegation tools. `nomo_subagent_result` is an R0
+read of a verified settled child; pending work returns `pending`, and settled
+text is explicitly labelled as an untrusted subagent result.
+
+Cross-conversation search is off by default. Setting `sessionSearchEnabled` to
+`1` offers `nomo_session_search`, an R0 literal search over titles and
+non-system messages in the same operator store. It never returns the calling
+session, searches at most 100 conversations and returns at most eight excerpts
+of 240 characters. Provider keys and connector tokens are redacted before the
+model sees a hit, and a secret-shaped excerpt is withheld. Switching the
+setting off removes the tool from later requests and refuses a persisted call.
+
+Web tools are off by default too. Setting `webToolsEnabled` to `1` offers
+`nomo_web_fetch` and `nomo_web_search`, both classed R1 and both held for a
+session with no agent profile, so an outbound request is seen before it
+happens. A fetch accepts only an absolute HTTPS URL on port 443 and refuses
+every loopback, private, link-local, carrier-grade NAT, multicast, reserved and
+cloud metadata address, revalidating each redirect hop against the same rules.
+A search needs `NOMO_WEB_SEARCH_URL` and optionally `NOMO_WEB_SEARCH_API_KEY`;
+with no endpoint it refuses and names the variable. Page text arrives framed as
+untrusted, with script and style bodies stripped and both the run's own secrets
+and credential shapes replaced by `[redacted]`.
+
+An agent session can also talk to its own family. `nomo_agent_list` (R0) names
+the direct parent, the direct children and the direct siblings with their
+relation, title and status; `nomo_agent_inbox` (R0) returns the next batch of
+this session's mailbox from an exclusive `sinceSeq` cursor, each message framed
+as untrusted; and `nomo_agent_send` (R1) writes one message into a family
+member's mailbox. A send to anything outside that family, or to itself, is
+refused, and the workbench's own id is the sender, so a model cannot claim to
+be another session. A send is held by the default policy for a session with no
+agent profile, and the signed record carries the sender, the recipient, the
+relation, the mailbox sequence and the digest of the delivered text rather than
+the text itself. A secret-shaped body is refused before anything is written.
+
+## 9. The web app
 
 `pnpm gui` builds the client and starts the local API server. For frontend work,
 run `node apps/control-plane/api/server.ts` and `pnpm dev:web` in two terminals.
@@ -730,34 +848,36 @@ harness reads the state the rollback restored.
 
 ## 10. The command line
 
-Twenty-three commands. `nomo --help` prints the list; `nomo <command>` with no
+Twenty-five commands. `nomo --help` prints the list; `nomo <command>` with no
 arguments prints that command's usage.
 
-| Command          | What it does                                                              |
-| ---------------- | ------------------------------------------------------------------------- |
-| `nomo tui`       | The terminal workspace.                                                   |
-| `nomo watch`     | A full-screen live ledger view.                                           |
-| `nomo run`       | The MCP proxy: `nomo-proxy` in front of an agent's tools.                 |
-| `nomo classify`  | Classify the tool calls in a transcript, or one named call.               |
-| `nomo feed`      | Print ledger entries, optionally following.                               |
-| `nomo verify`    | Verify a ledger's chain and signatures.                                   |
-| `nomo ledger`    | The ledger group. `nomo ledger verify <dir>` verifies a ledger directory. |
-| `nomo attest`    | Write a signed attestation over a workspace's entries.                    |
-| `nomo export`    | Write a recovery evidence bundle.                                         |
-| `nomo replay`    | Replay or dry-run a recorded inverse.                                     |
-| `nomo taint`     | Show the dependency neighbourhood of a ledger entry.                      |
-| `nomo metrics`   | Machine-readable counters over the ledger and journal.                    |
-| `nomo policy`    | List, show and validate policy packs and files.                           |
-| `nomo approvals` | List pending holds.                                                       |
-| `nomo approve`   | Record a decision against a hold.                                         |
-| `nomo recovery`  | The managed executor: inspect, plan, apply, reconcile, serve.             |
-| `nomo agent`     | Run one agent turn non-interactively.                                     |
-| `nomo doctor`    | Report the environment.                                                   |
-| `nomo config`    | Print resolved configuration. Never prints secret values.                 |
-| `nomo init`      | Create the workspace layout.                                              |
-| `nomo update`    | Move the installed tree to the tracked branch, fast-forward only.         |
-| `nomo state`     | Summarise or migrate persisted workspace state.                           |
-| `nomo harness`   | List and decide the harness proposals of a session, and name the model its reviews run on. |
+| Command          | What it does                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `nomo tui`       | The terminal workspace.                                                                        |
+| `nomo watch`     | A full-screen live ledger view.                                                                |
+| `nomo run`       | The MCP proxy: `nomo-proxy` in front of an agent's tools.                                      |
+| `nomo classify`  | Classify the tool calls in a transcript, or one named call.                                    |
+| `nomo feed`      | Print ledger entries, optionally following.                                                    |
+| `nomo verify`    | Verify a ledger's chain and signatures.                                                        |
+| `nomo ledger`    | The ledger group. `nomo ledger verify <dir>` verifies a ledger directory.                      |
+| `nomo attest`    | Write a signed attestation over a workspace's entries.                                         |
+| `nomo export`    | Write a recovery evidence bundle.                                                              |
+| `nomo replay`    | Replay or dry-run a recorded inverse.                                                          |
+| `nomo taint`     | Show the dependency neighbourhood of a ledger entry.                                           |
+| `nomo metrics`   | Machine-readable counters over the ledger and journal.                                         |
+| `nomo policy`    | List, show and validate policy packs and files.                                                |
+| `nomo approvals` | List pending holds.                                                                            |
+| `nomo approve`   | Record a decision against a hold.                                                              |
+| `nomo recovery`  | The managed executor: inspect, plan, apply, reconcile, serve.                                  |
+| `nomo agent`     | Run one agent turn non-interactively.                                                          |
+| `nomo doctor`    | Report the environment.                                                                        |
+| `nomo config`    | Print resolved configuration. Never prints secret values.                                      |
+| `nomo init`      | Create the workspace layout.                                                                   |
+| `nomo update`    | Move the installed tree to the tracked branch, fast-forward only.                              |
+| `nomo state`     | Summarise or migrate persisted workspace state.                                                |
+| `nomo harness`   | List and decide the harness proposals of a session, and name the model its reviews run on.     |
+| `nomo goal`      | Start, inspect or cancel a goal: one objective, a token budget and optional completion gates.  |
+| `nomo schedule`  | The operator schedule table: list, add, pause, resume, remove, and ask for one due evaluation. |
 
 The ones that take arguments, exactly:
 
@@ -772,12 +892,19 @@ nomo replay --ledger <path> --snapshot-dir <dir> --seq <n> [--dry-run] [--key ba
 nomo replay --list-connectors
 nomo agent --model <id> [--prompt <text>]
 nomo harness list --session <id>
-nomo harness approve --session <id> <digest-or-prefix>
-nomo harness reject --session <id> <digest-or-prefix> --reason <text>
-nomo harness rollback --session <id> <digest-or-prefix>
-nomo harness ratchet --session <id>
+nomo harness approve --session <id> <digest>
+nomo harness reject --session <id> <digest> --reason <text>
+nomo harness rollback --session <id> <digest>
+nomo harness promote --session <id> <digest>
+nomo harness demote <digest>
+nomo harness global
+nomo harness ratchet --session <id> [<digest-or-prefix>]
+nomo harness run-eval --case <id> --variant <id> --run <n> (--prompt <text> | --prompt-file <path>) [--model <id>] [--agent <id>] [--idempotency-key <key>]
 nomo harness entries --session <id>
 nomo harness model [<model-id>|--clear]
+nomo goal start --session <id> --token-budget <n> [--gate <exact-command>]... <objective>
+nomo goal status --session <id>
+nomo goal cancel --session <id>
 nomo tui [--once] [--project <path>] [--skill <id> ...] [--view <tab>] [--session <id>] [--data-dir <path>]
 nomo recovery conformance [--adapter filesystem.managed|git.managed|managed-documents|postgres-managed-conformance]
 nomo recovery <install|migrate|health|inspect|execute|plan|plan-job|apply-job|status-job|doctor|apply|reconcile|reconcile-recovery|serve|collect> --config <file> [--input <file>] [--approve <digest>] [--surface file|reserved|both]
@@ -793,19 +920,73 @@ nomo update [--check] [--force]
 
 Notes that save time:
 
+- `nomo harness run-eval` starts one real production eval run bound to the
+  exact case, variant and run number, waits for its terminal state and returns
+  nonzero when that state is not `idle`. It can incur provider cost because it
+  is an explicit model run. Its chain entries carry only the bounded eval
+  identity, never prompt, arguments, results or document content. It does not
+  compute a reward or claim a passed eval by itself. `--idempotency-key` makes
+  an exact retry safe: it reuses the same request and refuses a different one
+  under the same key.
 - `nomo harness entries` prints each mined rule as policy file text. The rule is
   not in force: the text is what an operator pastes into their own policy file,
   ahead of the terminal catch-all, if they agree with it. The web panel's
   harness shelf shows the same text, from the same builder, so an operator who
   never opens a terminal can copy it too.
 - `nomo harness ratchet` reports the guardrails before and after the last
-  activated refinement, and marks a line `REGRESSED` when one moved outside the
-  spread of its own samples. It is a report and never a refusal: nothing in it
-  changes a decision, a permission or a record. A row reading `unmeasured` means
-  the chain does not carry that metric yet, which is not the same as a zero, and
-  with no activated refinement it prints the board as it stands. The web panel's
-  harness shelf shows the same three guardrails, so an operator who never opens
-  a terminal sees them too.
+  activated refinement and adds a strictly disjoint before-vs-after
+  `Refinement effect` section for each signed activation (bounded at the
+  rollback sequence if rolled back, optionally filtered by a digest prefix),
+  marking a line `REGRESSED` when a guardrail moved outside the spread of its
+  own samples. It is a report and never a refusal: nothing in it changes a
+  decision, a permission, a rollback state or the agent prompt. A row reading
+  `unmeasured` or listed under `Unmeasured guardrails` means the chain does not
+  carry that metric on both sides of the split yet, which is not a pass or a
+  zero, and with no activated refinement it prints the board as it stands. The
+  reviewer sees both earlier proposal fates and these descriptive effects inside
+  `maxPromptCharacters`, and repeating an identical rejected or rolled-back
+  proposal without citing newer signed records is refused before reaching the
+  ledger. The web panel's harness shelf shows the same three guardrails, so an
+  operator who never opens a terminal sees them too.
+- `nomo harness promote` makes the approved lessons from an activation
+  available for retrieval in other conversations. It does not guarantee
+  inclusion in a prompt or change policy. Pending, rejected and rolled-back
+  proposals cannot be promoted. The operator chain (`nomo-operator-harness`)
+  records each promotion.
+  `nomo harness global` lists only active promoted lessons, not digests or
+  history. Keep the full proposal digest: approve, reject, rollback, promote
+  and demote require all 64 lowercase hexadecimal characters.
+  `nomo harness rollback` undoes a workspace change without ending a separate
+  promotion. Use `nomo harness demote <digest>` to end that promotion. Both
+  actions append signed records rather than erasing history.
+  The HTTP routes are `GET /api/harness/global`,
+  `POST /api/sessions/:id/harness/promotions/:digest/promote` and
+  `POST /api/sessions/:id/harness/promotions/:digest/demote`.
+- `nomo goal start` records one objective, a token budget and up to four
+  completion gates for a session that is idle, then hands the continuation to
+  the workbench. A gate is one exact command from the runtime's
+  `NOMO_HOOK_COMMANDS` allowlist, so a model can never name a command the
+  operator did not allow; a command outside that list, a duplicate gate and a
+  fifth gate are refused before anything runs. This command never runs a gate:
+  the workbench does, and the gate's command text never reaches the model
+  prompt, only a labelled untrusted outcome. A passing gate completes the goal,
+  the token budget ends it as `budget_limited`, a failing gate over an
+  unchanged workspace stops it as `stalled`, and `nomo goal cancel` marks it
+  `cancelled` and drops a queued continuation. `nomo goal status` prints the
+  objective, status, budget, gates and continuation count, and reports a
+  session with no goal as such instead of failing.
+- `nomo schedule add` records a prompt, a cadence and a run ceiling that the
+  workbench starts without a person watching. The record is the operator's:
+  the workbench mints its id, status, counters and next slot, and a body that
+  names one of those is refused by name. An interval is at least 60 seconds,
+  the table holds at most 32 records, and `--paused` creates a record that
+  cannot fire until it is resumed. Nothing here runs a firing: only
+  `nomo schedule run-due` asks for one due evaluation, and the workbench runs
+  each firing through the same governed path a person's run uses, with policy,
+  holds and the ledger in force. That is the command a cron entry or a systemd
+  timer calls, because NOMO owns no clock of its own. A firing whose run ends
+  `unknown` parks the record as `paused_unknown` and switches it off, and a
+  target that is busy is skipped rather than queued behind the running turn.
 - `nomo config` prints the resolved data, ledger and approvals directories and
   whether a verification key is set. It never prints the key.
 - `nomo verify` on a ledger with no entries in the current directory fails with a
@@ -890,7 +1071,8 @@ Four properties make the format growable without breaking your file:
    everything of that class.
 3. Because keys AND together, adding a sixth key later is additive and cannot
    change what an existing file means.
-4. Every rule carries a stable `id`, and the ledger records the matched rule
+4. Rules have no `id` key: adding one is a load error. The matched rule is named
+   by its position in the file, counted from zero, and the ledger records it
    together with a digest of the policy text, so an audit can say which file
    produced a decision.
 
@@ -1048,37 +1230,14 @@ the GUI, or `nomo approve`.
 **A plan digest is not policy authorization.** A digest says what would be done.
 Permission comes from the policy and, where the policy says hold, from a human.
 
-## 15. The desktop applications
+## 15. The desktop applications (removed)
 
-The desktop shell is a Tauri 2 application that bundles its own Node runtime,
-verified at build time against a pinned official SHA-256 for each target. The end
-user installs nothing.
-
-```sh
-pnpm desktop:setup   # install the isolated desktop workspace
-pnpm desktop         # development build
-pnpm desktop:build   # packaged application
-pnpm desktop:test    # desktop runtime and release metadata tests
-```
-
-**Targets.** macOS arm64 and x64, and Windows x64 through NSIS. **Linux is not
-supported**: the runtime preparation refuses an unsupported host, and the shell
-refuses to start.
-
-**Signing is honest about its state.** A local macOS build is ad-hoc signed by
-default. There is no Developer ID signature, no notarization and no Mac App Store
-path in this repository, and the packaging policy refuses store mode rather than
-producing an artifact that cannot be distributed. The Windows installer is
-unsigned and SmartScreen will warn.
-
-**Smoke tests are built in.** The packaged binary accepts `--smoke-test`,
-`--smoke-mobile` and `--smoke-runtime-exit`. These start the bundled runtime, load
-the web view, check the render, exercise a download byte for byte, and exit with
-a code you can gate on.
-
-**The iOS companion is read-only.** It pairs to one explicitly paired Mac over a
-trusted local network. The pairing control is disabled in the current build, and
-the executor is always the Mac. Nothing it shows implies local execution.
+The desktop shell (Tauri, apps/desktop) was removed from this repository in
+December 2026. There is no desktop application to install or build, and
+the desktop entries in pnpm (`desktop:setup` and the rest) no longer exist. Historical records may still mention
+it. The terminal UI and the web app are the supported interactive surfaces;
+the prebuilt-binary distribution question is open and intentionally
+undocumented here rather than described as it no longer is.
 
 ## 16. Platform differences
 
@@ -1202,7 +1361,9 @@ A checklist, in the order that catches the most.
 | The decisions behind the design                         | [context](CONTEXT.md), [decision log](DECISIONS.md)                                                                                 |
 | The standards this repository holds itself to           | [the standards](STANDARDS.md)                                                                                                       |
 | The release evidence matrix                             | [the release evidence matrix](RELEASE-1.0.1-MATRIX.md)                                                                              |
-| Current NOMO MVP plan and roadmap                      | [active NOMO implementation plan](superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md)                           |
+| Current NOMO MVP plan and roadmap                       | [active NOMO implementation plan](superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md)                        |
 | Windows desktop specifics                               | [Windows desktop specifics](WINDOWS-DESKTOP.md)                                                                                     |
 | Beta boundaries                                         | [beta boundaries](BETA.md)                                                                                                          |
+| Harness settings and audited run limits                 | [harness settings and audited run limits](HARNESS-SETTINGS.md)                                                                      |
+| End-to-end harness proof transcript                     | [end-to-end harness proof transcript](superpowers/evidence/2026-11-21-h7-harness-proof.md)                                          |
 | How this handbook is kept true                          | [how this handbook is kept true](../scripts/src/handbook.test.mjs)                                                                  |

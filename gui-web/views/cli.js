@@ -2,18 +2,19 @@ window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.cli = function (root) {
   root.innerHTML = "";
   var F = window.NOMO_FIXTURES;
+  var esc = window.NOMO_HTML.esc;
   var wrap = document.createElement("div");
   wrap.className = "section";
   wrap.innerHTML = "<h2>CLI builder</h2><p class='muted'>Compose void commands. Human output by default, JSON with flag. The CLI never prints a secret. Select a table row to load it.</p>" +
     "<div class='card'><div class='toolbar'><select id='cl-cmd' aria-label='Command'>" +
-    F.cliCommands.map(function (c, i) { return "<option value='" + i + "'>" + c.cmd + "</option>"; }).join("") +
+    F.cliCommands.map(function (c, i) { return "<option value='" + i + "'>" + esc(c.cmd) + "</option>"; }).join("") +
     "</select><label><input type='checkbox' id='cl-json'> --json</label>" +
     "<button class='btn-pearl' id='cl-copy'>Copy</button></div>" +
     "<p id='cl-desc'></p><pre class='canonical' id='cl-out'></pre>" +
     "<p class='muted small'>Exit codes: 0 verified or done, nonzero on failed verify or refused replay. Verify on a dev key reports development key.</p></div>" +
     "<div class='card' style='margin-top:16px'><h3>All commands</h3><div class='table-wrap'><table class='table'><thead><tr><th>Command</th><th>What</th><th>Example</th></tr></thead><tbody>" +
     F.cliCommands.map(function (c, i) {
-      return "<tr data-cmd='" + i + "' tabindex='0' style='cursor:pointer'><td class='mono'>" + c.cmd + "</td><td>" + c.desc + "</td><td class='mono'>" + c.ex + "</td></tr>";
+      return "<tr data-cmd='" + i + "' tabindex='0' style='cursor:pointer'><td class='mono'>" + esc(c.cmd) + "</td><td>" + esc(c.desc) + "</td><td class='mono'>" + esc(c.ex) + "</td></tr>";
     }).join("") + "</tbody></table></div></div>";
 
   function paint() {

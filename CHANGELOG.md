@@ -2,7 +2,79 @@
 
 All notable user-facing changes since the first repository commit.
 
+## 1.1.1 - 2027-01-01
+
+### Added
+
+- `/harness progress` shows corrections and refused calls before and after approved lessons.
+- `/harness style` compares up to three style instructions you write and suggests one. It applies only after you approve it. No model weights are trained.
+- The local MCP HTTP proxy can register OAuth clients with exact redirects.
+
+### Changed
+
+- Built-in tools are now named `nomo_*`. The old `void_*` names still work in saved profiles, policies and ledgers.
+
+### Security
+
+- Updated dependencies to clear the critical and high advisories, including the MCP SDK.
+
+### Fixed
+
+- The verifier is stricter about UTF-8 and JSON encoding, and attestation and anchor checks now verify entry signatures.
+
+## 1.1.0 - 2026-12-31
+
+### Added
+
+- `/connect` in the Rust terminal UI adds a model provider with a masked API key (OpenCode Zen and Go, Anthropic, OpenAI and other presets). `/providers` lists them.
+- Approved lessons carry across conversations, and chat corrections can propose new ones.
+- ChatGPT sign-in (Plus or Pro) in the same menu. Not yet verified with a live account.
+- The GitHub release ships the CLI and terminal UI as `nomo-cli.tgz`. The web UI is not part of it.
+
+### Fixed
+
+- OpenCode Zen and Go model lists, session header and billing errors.
+
+## 1.0.1 - 2026-12-20
+
+Source-level release-readiness update. Local verification only; not a production, hosted-deployment, or sales-readiness claim. Includes commits `eeac657d` through `8b63d710` and the follow-up release-readiness changes described below.
+
+### Changed
+
+- Active onboarding, package metadata, installer, handbook setup, container build, security policy, public demo, and site links now use `Dawe583/nomo` instead of stale `Dawe583/void` references. The README and beta guide describe the public repository clone flow. (eeac657d, 46365363)
+- Active demo and GUI paths no longer default to GLM. The public demo uses NVIDIA NIM Llama 3.3 70B, GUI fixtures use gpt-oss-120b, and the free-model retry table keeps only the verified `text.pollinations.ai` entry for `gpt-oss-20b`. The retired-id deny-list is unchanged. (7375f633)
+- Workbench gained the PR #151 Rust/Wasm retrieval prefilter with an inline module and TypeScript fallback, plus supplementary unreversed-document counts kept outside scoring criteria and guardrails. Added cancellation-order coverage, the r62 PTY restart-persistence driver, and updated r23cd verification. (48d3824e)
+- The local MCP HTTP endpoint can opt in to RFC 9728 protected-resource metadata at `/.well-known/oauth-protected-resource` and its path-aware `/mcp` form. When configured, metadata advertises `scopes_supported`, Bearer challenges include `resource_metadata`, invalid tokens and wrong resources return `invalid_token`, and a grant missing `requiredScopes` returns `403 insufficient_scope`. Default local-grant behavior is unchanged. (fd642e22 and follow-up OAuth resource-conformance work)
+- The public site and control-plane settings no longer link to absent desktop beta DMG, EXE, or checksum assets. They state that prebuilt desktop installers are not currently published and point to the releases page and terminal setup. (follow-up downloads-truth work)
+- Workbench uses one fail-closed retired/GLM model predicate in both session validation and provider-catalog construction. Retired and GLM-family rows in the pinned manifest cannot appear as configurable descriptors, defaults, or import state, while the pinned manifest bytes stay unchanged. (follow-up retired-model-filter work)
+
+### Removed
+
+- Removed the retired GLM master prompt, GLM agent roster files, and their changelog entry. (f5ceeca7)
+
+### Internal
+
+- Recorded release-readiness audit follow-up nodes in the task graph. No runtime behavior change. (8b63d710)
+- Added the 1.0.1 changelog entry and `docs/RELEASE-NOTES-1.0.1.md`; local verification does not replace production, hosted, legal, or clean-machine checks.
+
 ## Unreleased
+
+- The Rust TUI no longer renders a right-edge chat rail: the transcript uses the full body width at every terminal size and mouse selection spans the same width. Harness settings gained six preset levels (`low`, `medium`, `high`, `xhigh`, `max`, `absolute`) across the workbench, the `/api/harness-settings` route (`PATCH {"preset": name}`, exclusive and refused by name when mixed or unknown, with GET and PATCH responses naming the active level or `custom`), the web Settings panel, and a `/preset` TUI command that applies a level through the existing validated settings patch. The TUI also gained `omp` and `prime` color palettes alongside the existing themes.
+- The native Rust TUI can now remember the current color palette as the launch default with `/theme save`, remove it with `/theme forget`, and keep plain switching and `/theme reset` session-only while `NOMO_TUI_THEME` still wins; invalid or unwritable saved state falls back safely without reverting the current palette. Settings shows the Retry base delay value with an `ms` suffix in wide and compact layouts while editors, defaults, bounds and change indicators keep the raw integer, and compact Help below 24 columns or 8 rows paints a fitting Help/Esc indicator that freezes hidden scrolling and restores the same position when the terminal grows.
+- The local MCP OAuth authorization server slice now advertises and implements RFC 7009 token revocation at `POST /revoke`; a revoked access token is refused by the local MCP HTTP endpoint immediately, while unknown or already revoked tokens still return 200.
+- OAuth callback and public site links now use the canonical `https://nomo-vercel-services.vercel.app/` origin, and the control plane settings iOS steps name that live address instead of the retired `void-tui.vercel.app` deployment.
+- Added the local MCP OAuth authorization server slice with an authorization-code + PKCE loopback flow and RFC 8414 metadata, plus its operator documentation, without claiming the full MCP OAuth milestone is complete.
+- Replaced the default interactive `nomo tui` frontend with the Rust terminal
+  client after it reached read and mutation parity across the workspace
+  protocol, panels and approvals. The TypeScript interactive frontend is
+  deprecated and prints a notice when
+  started explicitly with `--frontend ts`; it retires after one release cycle
+  without severity-one regressions. `--once` and `--import-provider` are
+  unaffected. The installer and `nomo update` build the Rust binary with
+  `cargo build --release`; a missing or failed build degrades honestly with
+  printed guidance instead of breaking the install.
+
+- Updated the interactive NOMO workspace with eleven views, mouse and keyboard navigation, model selection, and color themes. Existing approvals, ledger, Workbench actions, and active-session model behavior remain unchanged.
 - The Control Plane exposes an inbound OpenAI-compatible subset at `GET /v1/models`
   and `POST /v1/chat/completions`, using existing bearer auth and Workbench
   policy. It returns JSON or SSE-framed final output, not token-by-token
@@ -15,7 +87,7 @@ All notable user-facing changes since the first repository commit.
 - A one-row live chat viewport now follows non-empty streamed code rows instead
   of the blank separator after a newline.
 - Removed a width-40 debug diagnostic that leaked renderer details to stderr.
-- Spacious NOMO TUI views keep the pale aperture and live metadata, dock a full-width flat charcoal composer and compact counts, suppress verbose shortcut chrome, and render user/error messages as a flat sequence.
+- Spacious NOMO TUI views show the supplied six-by-six grid mark and live metadata. The prompt composer leaves the terminal background untouched and user/error messages retain readable role labels.
 - Spacious prompt surfaces now include vertical padding, and the workspace canvas uses the terminal's default background.
 - Empty TUI lists center their existing placeholder in the available body.
 - Status rows retain model names when the displayed row has enough room.
@@ -132,7 +204,7 @@ All notable user-facing changes since the first repository commit.
 - Google GenAI now rejects candidate content in later SSE frames after
   `finishReason: STOP`, while retaining independent usage-only metadata frames.
   RED reproduced late text and functionCall acceptance (`Missing expected
-  rejection`); GREEN Google fixtures: 10/10. Full Workbench: 787 total, 785
+rejection`); GREEN Google fixtures: 10/10. Full Workbench: 787 total, 785
   passed, 2 skipped, 0 failed; workspace `pnpm run typecheck` passed. No live
   provider request or credentials. Google defines `finishReason` as the reason
   generation stopped, says it is empty while generation continues, and defines
@@ -175,7 +247,7 @@ All notable user-facing changes since the first repository commit.
   Missing/unknown reasons fail closed; `max_tokens`, context-window overflow,
   and `pause_turn` retain explicit errors; other documented reasons are
   accepted. RED provider-native: 5 passed/1 failed (`Missing expected
-  rejection` for missing status); after adding the guard, gateway fixtures
+rejection` for missing status); after adding the guard, gateway fixtures
   needed documented `end_turn`. GREEN native + gateway: 12/12. Full Workbench:
   781 total, 779 passed, 2 skipped, 0 failed; `npm run typecheck` exit 0.
   Independent review found no issues. No provider requests or credentials.
@@ -371,6 +443,7 @@ All notable user-facing changes since the first repository commit.
   the operator allowed and then had to roll back is not a pass. Below two
   cases there is no interval, and the tab says so instead of showing a
   number nobody checked. No score changes a gate, a policy or a permission.
+
 - Settings an operator configured before the rename kept working after it.
   Names like `NOMO_LEDGER_DIR` and `NOMO_DATA_DIR` are the current spelling,
   but a machine whose shell profile, launch agent or `.env` still says
@@ -406,6 +479,7 @@ All notable user-facing changes since the first repository commit.
   their newest state replaced by whatever the old name still held, and there is
   no flag that overrides this. The source is never deleted, moved or written,
   so the migration has a rollback: the tree it came from.
+
 - How an agent learns and how it is scored is now written down, read out of
   the two harnesses NOMO drives rather than assumed, together with what a NOMO
   harness of its own would add. It is a specification and nothing in it has
@@ -434,6 +508,7 @@ All notable user-facing changes since the first repository commit.
   model passes and the statistics must never reach the decision itself. A
   learned rule stays a pause for a human and stays behind the operator's own
   rules, which is what the existing rule mining already says.
+
 - Every limit that governed a run was a literal in the code: 20 turns, 4096
   output tokens, a 32000 character prompt, a 20-deep queue, a 65536 byte
   request, a 32-call tool batch, a 5s hook timeout, and a retry loop tied to
@@ -480,6 +555,7 @@ All notable user-facing changes since the first repository commit.
   profile, starting a turn, and deciding a tool call, so a policy file that
   disappears after the profile was saved fails the turn instead of quietly
   running under a policy the operator never chose.
+
 - The licensing decision behind the taint graph is now written down, and no
   code moved to match it. The graph builder has been Apache 2.0 since the day
   the graph landed, so it cannot be un-licensed by taking it away: anyone
@@ -502,6 +578,7 @@ All notable user-facing changes since the first repository commit.
   Retention beyond seven days has no seven-day bound anywhere in the code at
   all. The rest of the list is absent rather than leaked, and the amendment
   says which is which so the next reader does not re-derive it.
+
 - A missing ledger is now named as the thing the operator passed. `void verify`,
   `void export`, `void attest` and `nomo metrics` resolve the ledger through one
   helper, which returns a result rather than letting `fs.stat` raise: a readable
@@ -608,6 +685,7 @@ All notable user-facing changes since the first repository commit.
   the literal text the registry compares against, because every declared value
   in the registry is a string and a boolean read would match no case while
   appearing to have been measured.
+
 - `void update` updates a local install in place, and an installer script puts
   `void` on your PATH as a checkout you own, with no global package manager
   and no account. The installer checks for Node.js 24 or newer, git and pnpm,
@@ -691,7 +769,7 @@ All notable user-facing changes since the first repository commit.
   record the takeover. The `paused` payload it wrote named only the progress
   and the reason, and carried a `lease-expired` code the payload validator did
   not accept, so the write was refused with `Invalid recovery job progress
-  payload` and the takeover failed instead of being recorded. The payload now
+payload` and the takeover failed instead of being recorded. The payload now
   carries the job ID, the status and the operation ID the validator reads back,
   and `lease-expired` joins `step-unavailable` as the second closed pause code.
   The journal is verified and replayed as a whole, so a code the validator
@@ -705,7 +783,7 @@ All notable user-facing changes since the first repository commit.
   requires the captured values and both recorded digests to equal the
   re-derivation, so a document edited after dispatch can no longer corroborate
   itself on the recovery path. Object connectivity is one `git fsck
-  --connectivity-only` over the parent and the receipt commit instead of one
+--connectivity-only` over the parent and the receipt commit instead of one
   `cat-file` per file, which also covers the parent after its branch is gone.
 - `void_project_info` now answers with where it is being served from and a
   pasteable client configuration, because a caller connecting for the first time
@@ -830,7 +908,6 @@ All notable user-facing changes since the first repository commit.
   answers them. The documentation gate gained the three assertions that stop
   all of this from returning.
 
-
 - An MCP server is now something you agree to rather than something that
   happens to you. Adding one used to contact it immediately: `addConnector`
   fetched the tool catalogue as a side effect of a local write, so a server
@@ -942,7 +1019,7 @@ All notable user-facing changes since the first repository commit.
   choosing a configuration, not the product having a default.
 - Companion pairing now requires a host-minted invitation, and this is a
   behaviour change for anyone pairing a device. `POST
-  /api/companion/invitations` mints one; the invitation expires after 120
+/api/companion/invitations` mints one; the invitation expires after 120
   seconds, is accepted exactly once, and can only be minted by the loopback
   host operator, never by a device that already holds a credential. Pairing
   without one is refused. The spend is a single exclusive create rather than a
@@ -971,7 +1048,7 @@ All notable user-facing changes since the first repository commit.
 - Evidence: the managed PostgreSQL adapter and the Git commit lifecycle are
   now published capability profiles, so the release gate can no longer ship
   either of them unnamed. `nomo recovery conformance --adapter
-  postgres-managed-conformance` runs five scenarios over an in-process
+postgres-managed-conformance` runs five scenarios over an in-process
   database, including a real cascade subtree and a row-level tenant scope
   executed as an unprivileged role; `--adapter git.managed` runs seven,
   including the commit lifecycle and its durable receipts. The profiles state
@@ -1153,7 +1230,7 @@ All notable user-facing changes since the first repository commit.
   the unguessable token minted with the hold, as the local approval broker
   already required.
 - Give the web composer textarea a visible keyboard focus ring. `.composer
-  textarea { outline: none }` outranked `:focus-visible`, and the halo painted
+textarea { outline: none }` outranked `:focus-visible`, and the halo painted
   the canvas colour on the canvas colour, so a keyboard user had no visible
   focus indicator at all.
 - Return focus to the composer after a run is stopped. Pressing Stop unmounted
@@ -1291,7 +1368,6 @@ All notable user-facing changes since the first repository commit.
 - b2d3e9f1: Added the package scaffold and authoritative context pack.
 - 4a157891: Added the terminal interface workstream to the plan.
 - e9f55b1f: Added a visual preview for the terminal interface.
-- e3093e56: Added the workbench master prompt.
 - af093034: Added the terminal render model.
 - c074fd5f: Added the Agent Workbench workstream.
 - 1107eecb: Added the append only ledger, canonical form, signing, and verification.

@@ -8,6 +8,7 @@ import {
   NVIDIA_URL,
   PROVIDER_PRESETS,
 } from "../../packages/workbench/src/provider-defaults.ts";
+import { TUI_COMMANDS } from "../../packages/cli/src/tui/workspace.ts";
 
 /**
  * The handbook is a gate, not prose.
@@ -142,13 +143,26 @@ test("every command the binary accepts is documented", () => {
   }
   assert.match(
     en,
-    /Twenty-three commands\./,
+    /Twenty-five commands\./,
     "the English edition must state how many commands there are, so a new one is noticed",
   );
   assert.match(
     cs,
-    /Dvacet tři příkazů\./,
+    /Dvacet pět příkazů\./,
     "the Czech edition must state how many commands there are",
+  );
+});
+
+test("every TUI registry command is documented in both editions", () => {
+  const missing = [];
+  for (const [invocation] of TUI_COMMANDS) {
+    const command = invocation.split(/\s+/)[0];
+    if (!en.includes(command) || !cs.includes(command)) missing.push(command);
+  }
+  assert.deepEqual(
+    [...new Set(missing)],
+    [],
+    "TUI registry commands missing from a handbook edition",
   );
 });
 
@@ -223,7 +237,7 @@ test("every markdown link to a file resolves", () => {
 });
 
 test("the handbook says there is no default provider, and means it", () => {
-  // README.md shipped "TokenRouter / GLM 5.3 Free" here for months after the
+  // README.md shipped a vendor model name here for months after the
   // default changed. A handbook repeating a default that no longer exists
   // would be the same defect again, so the gate asserts the opposite of what
   // it used to: that neither edition promises a reader a default at all.
@@ -381,8 +395,8 @@ test("the gate is not vacuous", () => {
   // If a future edit emptied the extraction patterns, every assertion above would
   // pass on nothing. Assert the extractors found real material.
   assert.ok(
-    COMMANDS.length === 23,
-    `expected 23 commands, found ${COMMANDS.length}`,
+    COMMANDS.length === 25,
+    `expected 25 commands, found ${COMMANDS.length}`,
   );
   assert.equal(parseInvocation(["approve"]).ok, true);
   assert.equal(parseInvocation(["definitely-not-a-command"]).ok, false);

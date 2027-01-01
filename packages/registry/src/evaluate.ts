@@ -10,7 +10,7 @@
  */
 
 import { findEntry, type RegistryEntry, type RegistryTone } from "./registry.ts";
-import { holds, type Precondition } from "./precondition.ts";
+import { assess, holds, type Precondition } from "./precondition.ts";
 
 export type EvaluationContext = {
   /** Declared facts about the target, from the operator's configuration. */
@@ -82,18 +82,19 @@ export function evaluate(
   for (const item of cases) {
     if (item.if === undefined) continue;
     anyStructured = true;
+    // The tri-state answer decides what a non match means. Unknown: the case
+    // cannot decide because a fact is absent, so it is a configuration gap,
+    // its tone is the one to assume, and the facts it names are missing.
+    // False: every fact it needed was there, a decided non match that must
+    // never be dressed up as a configuration gap.
+    if (assess(item.if, context.facts, context.args) !== "unknown") continue;
+    if (assume === null || TONE_RANK[item.tone] > TONE_RANK[assume])
+      assume = item.tone;
     const facts = new Set<string>();
     collectFactNames(item.if, facts);
-    let allAbsent = facts.size > 0;
-    for (const fact of facts) {
-      if (context.facts[fact] === undefined) missing.add(fact);
-      else allAbsent = false;
-    }
-    // The tone to assume is the worst among the guarded cases that failed
-    // only because facts were absent. A case whose facts were present but
-    // wrong is a decided non match, not an open question.
-    if (allAbsent && (assume === null || TONE_RANK[item.tone] > TONE_RANK[assume]))
-      assume = item.tone;
+    for (const fact of facts)
+      if (!Object.hasOwn(context.facts, fact) || context.facts[fact] === undefined)
+        missing.add(fact);
   }
   if (!anyStructured) return { outcome: "unclassified", entryId: entry.id, assumeTone: null, missingFacts: [] };
   return {

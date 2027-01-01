@@ -1005,6 +1005,49 @@ test("a step another job holds keeps its connected branch out of the plan", asyn
     { operationId: "op-reader", status: "blocked-by-conflict" },
   ]);
   assert.doesNotThrow(() => validateRecoveryJobPlan(continuation));
+  await localOperationJournal(join(root, "journal"), signer).transaction(
+    "test",
+    async (tx) => {
+      await tx.appendJob!({
+        schema: "void.recovery-job.v1",
+        workspace: "test",
+        jobId: "held",
+        planDigest: held.digest,
+        at,
+        stage: "checkpoint",
+        data: {
+          checkpoint: 1,
+          outcomes: [{ operationId: "op-writer", status: "restored" }],
+          residuals: held.residuals,
+        } as never,
+      });
+      await tx.appendJob!({
+        schema: "void.recovery-job.v1",
+        workspace: "test",
+        jobId: "held",
+        planDigest: held.digest,
+        at,
+        stage: "restored",
+        data: {
+          jobId: "held",
+          status: "restored",
+          checkpoint: 1,
+          outcomes: [{ operationId: "op-writer", status: "restored" }],
+          residuals: held.residuals,
+        } as never,
+      });
+    },
+  );
+  const unblocked = await open().planRecoveryJob({
+    workspace: "test",
+    jobId: "unblocked",
+    selection: { kind: "operations", operationIds: ["op-free", "op-reader"] },
+  });
+  assert.deepEqual(
+    unblocked.steps.map((step) => step.operationId),
+    ["op-free", "op-reader"],
+  );
+  assert.deepEqual(unblocked.residuals, []);
 });
 
 async function filesystemFixture(

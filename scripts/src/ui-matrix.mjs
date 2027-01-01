@@ -124,7 +124,7 @@ async function streamAnswer(response, streamed) {
   if (!streamed) {
     response.setHeader("content-type", "application/json");
     providerBehaviour.lastChunks = 0;
-    return response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: STREAMED_ANSWER } }] }));
+    return response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: STREAMED_ANSWER }, finish_reason: "stop" }] }));
   }
   response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
   const write = (payload) => {
@@ -165,7 +165,7 @@ async function startFixture() {
     const messages = Array.isArray(input.messages) ? input.messages : [];
     const last = messages.at(-1) ?? { role: "user" };
     const write = (Array.isArray(input.tools) ? input.tools : []).find((tool) =>
-      (tool.function?.description ?? "").startsWith("void_workspace_write:"),
+      (tool.function?.description ?? "").startsWith("nomo_workspace_write:"),
     );
     // A slow reply keeps a real "running" state observable for Stop and cancel.
     if (process.env.NOMO_QA_SLOW) await new Promise((r) => setTimeout(r, 8000));
@@ -189,7 +189,12 @@ async function startFixture() {
           }
         : { role: "assistant", content: LONG_REPLY };
     providerBehaviour.lastChunks = 0;
-    response.end(JSON.stringify({ choices: [{ message }] }));
+    // The completion contract is the one every real provider honours: a
+    // finished turn says how it finished. A buffered answer that never
+    // declares its outcome is refused by the workbench validation, so the
+    // fixture names stop for a plain reply and tool_calls for the write.
+    const finishReason = message.tool_calls ? "tool_calls" : "stop";
+    response.end(JSON.stringify({ choices: [{ message, finish_reason: finishReason }] }));
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   return { model, port: model.address().port };
@@ -1048,7 +1053,7 @@ async function measureApproval(page, origin) {
     set("id", "qa-approver");
     set("name", "QA approver");
     set("systemPrompt", "Write the plan document through the managed workspace tool.");
-    set("allowedTools", "void_workspace_write\\nvoid_workspace_read");
+    set("allowedTools", "nomo_workspace_write\\nnomo_workspace_read");
     set("maxTurns", "4");
     set("maxContextTokens", "32768");
     form.requestSubmit();

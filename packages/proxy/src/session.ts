@@ -47,10 +47,17 @@ export class Session {
    * session minted for something else would make that reply ambiguous.
    */
   recordServerRequest(upstreamId: JsonRpcId, agentId: JsonRpcId): void {
-    this.#upstreamToAgent.set(
-      assertRequestId(upstreamId),
-      assertRequestId(agentId),
-    );
+    assertRequestId(upstreamId);
+    assertRequestId(agentId);
+    if (this.#upstreamToAgent.has(upstreamId)) {
+      // A live in-flight id is the upstream's routing key. Reusing it is a
+      // protocol violation, and overwriting the row would orphan the first
+      // request's agent id so neither answer routes again. The duplicate is
+      // refused before anything mutates; reuse after the first exchange
+      // completes is fine because the row retired with its answer.
+      throw new Error("server request id is already in flight");
+    }
+    this.#upstreamToAgent.set(upstreamId, agentId);
     this.#rememberId(upstreamId);
     this.#rememberId(agentId);
   }
@@ -108,6 +115,26 @@ export class Session {
       : acceptable[0];
   }
 
+  /**
+   * The agent reporting progress on a request the upstream sent it. The token
+   * it holds is the id this session minted, so the upstream gets its own token
+   * back. Null when no live server request carries that token.
+   */
+  translateAgentProgress(
+    message: JsonRpcNotification,
+  ): JsonRpcNotification | null {
+    const token = readRequestIdParam(message.params, "progressToken");
+    if (token === null || this.#upstreamIdForServerRequest(token) === null) {
+      return null;
+    }
+    const originalToken = this.#progressTokens.get(token);
+    if (originalToken === undefined) return null;
+    return {
+      ...message,
+      params: { ...message.params, progressToken: originalToken },
+    };
+  }
+
   translateCancellation(agentId: JsonRpcId): JsonRpcNotification | null {
     const upstreamId = this.#agentToUpstream.get(agentId);
     if (upstreamId === undefined) {
@@ -146,6 +173,23 @@ export class Session {
     // for a request the upstream itself sent.
     const serverUpstreamId = this.#upstreamIdForServerRequest(agentId);
     if (serverUpstreamId !== null) this.#releaseServerRequest(serverUpstreamId);
+  }
+
+  /**
+   * Retires the row of a server-originated request the agent has answered.
+   * The answer is the terminal frame for that exchange, and nothing the
+   * upstream can send afterwards would ever name the minted agent id, so
+   * without this release every answered server request would hold its row
+   * for the rest of the session. A frame whose id a live client request
+   * still claims is protocol noise in the wrong direction, and releasing
+   * nothing for it keeps the client row the real response is routed by.
+   */
+  releaseServerAnswer(agentId: JsonRpcId): boolean {
+    if (this.#agentToUpstream.has(agentId)) return false;
+    const serverUpstreamId = this.#upstreamIdForServerRequest(agentId);
+    if (serverUpstreamId === null) return false;
+    this.#releaseServerRequest(serverUpstreamId);
+    return true;
   }
 
   /**
@@ -264,6 +308,11 @@ export class Session {
     // Server-originated ids stay typed: "42" never becomes 42, so a string
     // id and its numeric lookalike route independently.
     const upstreamId = assertRequestId(message.id);
+    if (this.#upstreamToAgent.has(upstreamId)) {
+      // Same refusal as recordServerRequest: a duplicate live in-flight id
+      // is a protocol violation, never a row overwrite.
+      throw new Error("server request id is already in flight");
+    }
     this.#rememberId(upstreamId);
     const agentId = this.#allocateId();
     this.#upstreamToAgent.set(upstreamId, agentId);

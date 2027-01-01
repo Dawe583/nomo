@@ -2,7 +2,11 @@
 
 Status: pointer, 2026-09-29. The appearance contract is
 `APPLE-DESIGN-SYSTEM.md`, its values are generated from `design-tokens.json`,
-and the work is sequenced in `PLATFORM-REDESIGN-PLAN.md`. This file names no
+and the web GUI work is sequenced in `GUI-UPGRADE-PLAN.md`;
+`PLATFORM-REDESIGN-PLAN.md` is superseded since 2026-11-21. Scope note
+(2026-12-06): this contract applies to `apps/control-plane/ui` and
+`apps/control-plane/api`; the root `gui-web/` directory is a prototype, not
+the upgraded GUI. This file names no
 colour, no font and no provider on purpose: it stacked three directions that
 restated values with a home already. They were a neutral direction dated
 2026-09-23, a paper palette direction dated 2026-09-11 with an external
@@ -44,7 +48,7 @@ fonts. A default model provider sat here too, until `DECISIONS.md` removed it on
   the active locale.
 - The terminal is out of scope and keeps its own identity: nothing may pull
   it toward the platform look.
-- The only approved logo is the aperture mark in
+- The only approved logo is the six-by-six grid mark in
   `apps/control-plane/ui/src/brand.tsx`; preserve its exact SVG geometry,
   use no ASCII or letter-tile substitute, and treat the rule as provenance
   rather than a direction.

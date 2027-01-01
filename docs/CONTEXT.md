@@ -62,14 +62,29 @@ or proof of customer demand.
   identity, scope, policy, broker, revocation or ledger state fails closed.
   `observe-only` is opt-in and never an error fallback.
 - For a held operation, approval binds the exact canonical operation digest,
-  policy version and verified operator. Scope, expiry and revocation are checked
-  again before dispatch.
+  the policy digest (which covers the policy's declared version) and the
+  operator identity the deployment can actually verify. Scope, expiry,
+  revocation, the policy digest and the current policy decision are checked
+  again before dispatch; a changed decision, a changed policy digest, an
+  aborted signal or an expired hold refuses the call. The cloud deployment
+  verifies the operator as the owning account presenting the hold's
+  unguessable token. The local deployment has no user-to-user authentication,
+  so it records the server-derived `local-operator` label from its loopback
+  control plane and never treats a caller-supplied name as a verified
+  principal.
 - Append write-decision evidence before forwarding a high-risk write. If the
   append fails, do not dispatch. Append a result or explicit unknown outcome
   after the upstream response.
 - A stop blocks later calls after acknowledgement. It does not cancel a request
   already dispatched and does not reverse side effects. A timeout remains
   unresolved until reconciled.
+- Local agent revoke means only the Workbench process that applies it plus the
+  signed workspace evidence that process can write. Fleet-wide revoke does not
+  exist until the identity registry durably records the revocation, active
+  enforcement nodes are inventoried, every required node acknowledges before
+  success is returned, disconnected or unacknowledged nodes fail closed and
+  carry an explicit reconcile state, and reconciliation can prove or repair the
+  revocation. A local revoke must never be presented as fleet success.
 - Token, prompt and secret values never enter logs, events, ledger payloads,
   screenshots or durable workspace state.
 - No autonomous test or demo touches a production account.
@@ -116,6 +131,12 @@ The private Harness packages `@nomo/agent-policy`, `@nomo/connectors`,
 `@nomo/cli`, root workspace `@nomo/workspace`, and tooling `@nomo/scripts`, use
 the NOMO namespace. The standalone ledger verifier is named `@nomo/verifier`;
 it was not found in the npm registry on 2026-10-28 and has not been published.
+The installable CLI is a separate bundled artifact named `@dawe583/nomo` for
+GitHub Packages. It is built from the internal `@nomo/cli` workspace package;
+that workspace identity and the other private package names do not change. The
+GitHub Packages publish workflow is manual, uses the repository `GITHUB_TOKEN`,
+and has not been run. A first publish is private until its owner changes
+visibility.
 Protected control-plane and desktop package identities are outside this
 namespace slice. Older environment aliases, encrypted state and signed ledgers
 remain compatible; no persistent state is silently renamed or deleted. NOMO

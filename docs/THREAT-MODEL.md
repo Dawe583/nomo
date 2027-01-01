@@ -651,3 +651,108 @@ Stated plainly rather than guessed.
    suite, no runtime exercise. Every code claim is from reading the working
    tree; every architectural claim should be re-confirmed by the owner before it
    is published.
+
+---
+
+## 9. Harness eval runner and trajectory export, 2026-11-25
+
+This section covers two offline harness artifacts added after the original
+signature analysis: `scripts/src/harness-eval-runner.mjs` and
+`scripts/src/trajectory-export.mjs`. It does not widen the signature ceiling in
+sections 1 to 8.
+
+### 9.1 Eval runner trust boundary
+
+The eval runner is a deterministic fixture, not an agent runtime. It reads one
+untrusted prompt on stdin, proposes a first action by fixed rules, validates the
+tool name against the governed catalog, prints one JSON decision and exits. It
+does not call a model, open a socket, read the taskset's expected answer, or
+use a provider credential. Unknown tools, unsafe URL shapes and known
+destructive patterns fail closed as `refused`. In `--with-args` mode its
+decision can carry proposed arguments. Those arguments are input to the eval
+harness only, are never printed in reports, and are not measurement output.
+
+When `--execute-workspace` is explicitly selected, the eval harness executes a
+proposed managed-document operation through the production
+`executeWorkspaceTool` state machine against a fresh in-memory fixture state.
+Only `void_workspace_list`, `read`, `write` and `delete` are executable there.
+No host filesystem path, network, provider, model or approval authority is
+available. Execution success becomes part of the task verdict, and only bounded
+outcome metadata is written as `nomo.eval-tool.v1`: case, variant, run, tool
+name, class and completion. Arguments, results, prompts and document content
+are not written.
+
+Security consequence: prompt text is adversarial input to a parser and, in the
+explicit execution fixture, to a deterministic in-memory state transition. It
+still cannot cause host execution. The important residual risk is future
+misuse: if a real model adapter is added, the eval decision must remain a
+measurement artifact and must not become automatic authority to execute the
+action outside the fixture.
+
+The deterministic pass rate is plumbing and governance evidence only. It is not
+model capability evidence and it is not reinforcement learning.
+
+### 9.2 Trajectory export trust boundary
+
+The trajectory exporter reads local JSONL chain records as hostile content.
+Its output schema is `nomo.trajectory.v1` and its field selection is an
+allowlist: case id, variant id, tool name, class, completion outcome, verifier
+result and reward. Prompt text, tool arguments, tool results, arbitrary chain
+fields and digest-bearing internals are never copied. Tool names and classes
+must match a bounded identifier shape, so whitespace or prompt text smuggled
+into those fields is refused rather than exported. Reward records must
+recompute exactly; a tampered or malformed reward drops the affected case.
+Summary output prints counts only.
+
+Security consequence: an untrusted chain cannot use the exporter as a confused
+deputy to smuggle prompt or tool-output content into a training artifact.
+`--out` writes the operator-selected path with ordinary same-user filesystem
+semantics; it is not a privilege boundary and does not protect against malware
+already running as the operator.
+
+The exporter has one integrity limitation by design: legacy direct
+production-chain entries without `harnessEval` are still segmented by position,
+so interleaved legacy cases in one chain can be misattributed. New production
+eval runs started through `startHarnessEval` bind validated case, variant and
+run identity into the signed entries they cause. Workbench refuses reward or
+eval-tool writes whose case identity contradicts the attributed session. The
+exporter groups those entries by exact case, variant and run when the reward
+carries `harnessEval`; a reward without run metadata cannot merge repeated
+pending runs, and mismatched or malformed reward attribution is refused.
+Explicit
+`nomo.eval-tool.v1` measurements are matched inside their case, variant and
+ingestion-file family. One unambiguous pending run is adopted; repeated
+pending runs are refused rather than merged. They therefore override positional
+grouping for their own measurement. Rewards ingested from bare eval files
+without those explicit measurements export with empty tool calls rather than
+adopting unrelated positional entries. Bare uningested measurement files have
+only the weaker case/variant family; ingestion provenance is the precise link.
+This affects measurement correctness, not secrecy. A production eval verifier
+is an operator-allowlisted exact hook command. It is validated before provider
+cost, runs only after settlement, and its signed chain evidence carries outcome,
+code, duration and a digest of the command rather than stdout or stderr. A
+timeout or spawn failure is verifier failure, not evidence that the evaluated
+case failed. Usage receipts distinguish missing cost producers from zero cost,
+and an idempotent replay does not invent the original run's latency. Guardrail
+measurement reads only bounded decision and classification outcomes from exact
+attributed chain evidence. Initial authorization anchors reconstruct logical
+calls, so hold resolution and execution stages do not multiply one call;
+internally incomplete or missing evidence makes the affected measurement
+unmeasured rather than partial truth. The hook still executes with local operator
+authority, so the allowlist remains the trust boundary.
+Trailing unattributed tool calls are reported and not silently attached to a
+later case.
+
+### 9.3 Remaining harness-specific risks
+
+| Risk | Current control | Residual truth |
+| --- | --- | --- |
+| Prompt or output leaks into trajectory export | Field allowlist plus sentinel tests | No leak observed; positional misattribution remains only for legacy entries without `harnessEval`, and ambiguous repeated-run attribution is refused |
+| Tampered reward is analyzed as valid | Exact recomputation, invalid case refused | Same-user chain/key compromise remains outside signature proof |
+| Eval fixture is mistaken for capability evidence | Runner and docs call it plumbing only | Human misuse of the number cannot be prevented mechanically |
+| Future model runner gains network or provider access | Not present; requires explicit approval | Must be reviewed as a new trust boundary before activation |
+| Offline analysis becomes training authority | Export only, no training path | No gradient RL, model training or GPU path exists |
+
+Conclusion: the two artifacts are safe as offline measurement plumbing under
+the repository's existing same-user threat model. They do not create a fleet
+boundary, execution authority, model capability evidence, or an RL system.

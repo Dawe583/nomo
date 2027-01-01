@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   HARNESS_SETTINGS,
+  rewardCostLatencyWeights,
   HARNESS_TEXT_SETTINGS,
   clampHarnessSetting,
   defaultHarnessSettings,
@@ -13,6 +14,17 @@ import {
   harnessTextSettingsView,
   resolveHarnessSettings,
   resolveHarnessTextSettings,
+  compareVariants,
+  variantIdentity,
+  HARNESS_PRESET_LEVELS,
+  HARNESS_PRESETS,
+  expandHarnessPresetPatch,
+  harnessPreset,
+  harnessPresetName,
+  harnessPresetPatch,
+  harnessPresetView,
+  type HarnessPreset,
+  type HarnessPresetLevel,
   type HarnessSettingKey,
 } from "./harness-settings.ts";
 import { HOOK_TIMEOUT_BOUNDS, HOOK_TIMEOUT_MS } from "./agents.ts";
@@ -31,6 +43,7 @@ const CONSUMER_FILES = [
   "provider.ts",
   "gui.ts",
   "agents.ts",
+  "harness-settings.ts",
 ] as const;
 
 const consumerSource = (file: (typeof CONSUMER_FILES)[number]) =>
@@ -57,6 +70,13 @@ test("every setting names a consumer, so no knob is decorative", () => {
       "contextEntryLimit",
       "refinementEnabled",
       "refinementCooldownMs",
+      "webToolsEnabled",
+      ,
+      "sessionSearchEnabled",
+      ,
+      "autoCompactMessages",
+      "rewardCostWeight",
+      "rewardLatencyWeight",
     ];
     if (!zeroMeansUnlimited.includes(key)) {
       assert.ok(spec.min > 0, `${key} allows zero or negative`);
@@ -107,7 +127,10 @@ test("every declared selection consumer names a symbol the named file defines", 
 test("a model id is refused for its shape and its length, and named when it is", () => {
   assert.equal(harnessTextSettingRejection("refinementModel", ""), null);
   assert.equal(harnessTextSettingRejection("refinementModel", "gpt-4o"), null);
-  assert.equal(harnessTextSettingRejection("refinementModel", "vendor/model-v2:1"), null);
+  assert.equal(
+    harnessTextSettingRejection("refinementModel", "vendor/model-v2:1"),
+    null,
+  );
   assert.match(
     harnessTextSettingRejection("refinementModel", "bad id") ?? "",
     /Invalid refinementModel/,
@@ -146,10 +169,7 @@ test("a stored state file cannot inject a model id the validator refuses", () =>
     resolveHarnessTextSettings({ refinementModel: "gpt-4o" }).refinementModel,
     "gpt-4o",
   );
-  assert.deepEqual(
-    resolveHarnessTextSettings(undefined).refinementModel,
-    "",
-  );
+  assert.deepEqual(resolveHarnessTextSettings(undefined).refinementModel, "");
 });
 
 test("the selection view names the consumer and marks a value that is not the default", () => {
@@ -195,6 +215,21 @@ test("a value that is not a limit falls back to the default", () => {
 test("a fractional value is rounded, because a turn count cannot be 20.5", () => {
   assert.equal(clampHarnessSetting("maxTurns", 20.4), 20);
   assert.equal(clampHarnessSetting("maxTurns", 7.6), 8);
+});
+
+test("reward weights keep decimal precision, clamp and reach the reward helper", () => {
+  assert.equal(clampHarnessSetting("rewardCostWeight", 1.23456789), 1.234568);
+  assert.equal(clampHarnessSetting("rewardLatencyWeight", 0.0000004), 0);
+  assert.equal(clampHarnessSetting("rewardCostWeight", -1), 0);
+  assert.equal(clampHarnessSetting("rewardLatencyWeight", 2), 1);
+  const settings = resolveHarnessSettings({
+    rewardCostWeight: 2.5,
+    rewardLatencyWeight: 0.002,
+  });
+  assert.deepEqual(rewardCostLatencyWeights(settings), {
+    cost: 2.5,
+    latency: 0.002,
+  });
 });
 
 test("a stored state file cannot widen a limit past its bound", () => {
@@ -268,4 +303,273 @@ test("the view names the consumer and marks a value that is not the default", ()
   assert.match(queued.consumer, /startSession/);
   const turns = view.find((row) => row.key === "maxTurns");
   assert.equal(turns?.changed, false);
+});
+
+const variant = (
+  settings: Record<string, unknown> = {},
+  overrides: Record<string, string> = {},
+) =>
+  variantIdentity({
+    settings,
+    promptPreamble: "preamble",
+    model: "provider/model",
+    ...overrides,
+  });
+
+test("a variant id is a digest over every axis and never holds the preamble text", () => {
+  const identity = variant();
+  assert.match(identity.variantId, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(identity.variantId, variant().variantId);
+  assert.equal(
+    identity.axes.autoCompactMessages,
+    HARNESS_SETTINGS.autoCompactMessages.default,
+  );
+  assert.equal(identity.axes.model, "provider/model");
+  assert.match(String(identity.axes.promptPreamble), /^sha256:/);
+  assert.doesNotMatch(JSON.stringify(identity), /"preamble"/);
+  assert.notEqual(
+    variant({}, { model: "provider/other" }).variantId,
+    identity.variantId,
+  );
+});
+
+test("variants differing only in autoCompactMessages are comparable on that axis", () => {
+  const result = compareVariants(
+    variant(),
+    variant({ autoCompactMessages: 75 }),
+  );
+  assert.deepEqual(result, {
+    comparable: true,
+    changedAxis: "autoCompactMessages",
+  });
+  assert.deepEqual(compareVariants(variant(), variant()), {
+    comparable: true,
+    changedAxis: null,
+  });
+});
+
+test("variants differing in two axes are refused", () => {
+  const result = compareVariants(
+    variant(),
+    variant({ autoCompactMessages: 75, maxToolResultCharacters: 32000 }),
+  );
+  assert.equal(result.comparable, false);
+  assert.ok(!result.comparable);
+  assert.deepEqual(result.changedAxes, [
+    "autoCompactMessages",
+    "maxToolResultCharacters",
+  ]);
+  assert.equal(
+    compareVariants(
+      variant(),
+      variant({}, { promptPreamble: "other", model: "a/b" }),
+    ).comparable,
+    false,
+  );
+});
+
+test("a hand-edited identity and unknown settings are refused", () => {
+  const edited = { ...variant(), axes: { ...variant().axes, maxTurns: 1 } };
+  assert.equal(compareVariants(variant(), edited).comparable, false);
+  assert.throws(
+    () => variant({ notASetting: 1 }),
+    /Unknown harness setting notASetting/,
+  );
+  assert.throws(() => variant({}, { model: "bad model" }), /model/);
+});
+
+/** Preset-based harness settings tests. */
+
+test("HARNESS_PRESET_LEVELS export value", () => {
+  assert.deepStrictEqual(HARNESS_PRESET_LEVELS, [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "absolute",
+  ]);
+});
+
+test("HarnessPresetLevel type is a string literal union", () => {
+  type L = HarnessPresetLevel;
+  const x: L = "low"; // okay if type is correct
+  assert.ok(true);
+});
+
+test("HarnessPreset has all required fields", () => {
+  const p: HarnessPreset = HARNESS_PRESETS.low;
+  assert.equal(p.level, "low");
+  assert.ok(p.label.length > 0);
+  assert.ok(p.description.length > 0);
+  assert.equal(
+    Object.keys(p.values).length,
+    Object.keys(HARNESS_SETTINGS).length,
+  );
+});
+
+test("HARNESS_PRESETS exported and covers all levels", () => {
+  for (const level of HARNESS_PRESET_LEVELS) {
+    assert.ok(
+      level in HARNESS_PRESETS,
+      `${level} missing from HARNESS_PRESETS`,
+    );
+  }
+});
+
+test("every preset covers every HARNESS_SETTINGS key and clamps within bounds", () => {
+  for (const level of HARNESS_PRESET_LEVELS) {
+    const preset = HARNESS_PRESETS[level];
+    for (const key of Object.keys(HARNESS_SETTINGS) as HarnessSettingKey[]) {
+      const spec = HARNESS_SETTINGS[key];
+      const val = preset.values[key];
+      assert.ok(
+        val >= spec.min && val <= spec.max,
+        `${level} ${key}=${val} outside ${spec.min}..${spec.max}`,
+      );
+    }
+  }
+});
+
+test("absolute values equal spec max for all keys", () => {
+  for (const key of Object.keys(HARNESS_SETTINGS) as HarnessSettingKey[]) {
+    const spec = HARNESS_SETTINGS[key];
+    const absVal = HARNESS_PRESETS["absolute"].values[key];
+    assert.strictEqual(
+      absVal,
+      spec.max,
+      `${key} absolute value should equal spec.max`,
+    );
+  }
+});
+
+test("labels and descriptions are non-empty and unique per level", () => {
+  const levels = HARNESS_PRESET_LEVELS;
+  const labels = levels.map((l) => HARNESS_PRESETS[l].label);
+  const descs = levels.map((l) => HARNESS_PRESETS[l].description);
+  for (const l of labels) assert.ok(l.length > 0);
+  for (const d of descs) assert.ok(d.length > 0);
+  const uniqueLabels = new Set(labels);
+  assert.ok(
+    uniqueLabels.size === levels.length,
+    "labels not unique: " + JSON.stringify(labels),
+  );
+  const uniqueDescs = new Set(descs);
+  assert.ok(
+    uniqueDescs.size === levels.length,
+    "descriptions not unique: " + JSON.stringify(descs),
+  );
+});
+
+test("harnessPreset trims/lowercases and rejects unknown by name", () => {
+  // valid - lowercase
+  assert.strictEqual(harnessPreset("low").level, "low");
+  // valid - uppercase trimmed/lowercased
+  assert.strictEqual(harnessPreset("MEDIUM").level, "medium");
+  // valid - spaces trimmed
+  assert.strictEqual(harnessPreset("  low  ").level, "low");
+  // unknown throws
+  assert.throws(
+    () => harnessPreset("nonexistent"),
+    /Unknown harness preset nonexistent/,
+  );
+  assert.throws(() => harnessPreset(""), /Unknown harness preset/);
+});
+
+test("harnessPresetPatch returns a copy (mutating result does not mutate HARNESS_PRESETS)", () => {
+  const patch = harnessPresetPatch("low");
+  // Mutate the returned copy at runtime: its type is readonly because the
+  // registry values are, and the property under test is that the copy is
+  // detached from HARNESS_PRESETS, not that the type permits the write.
+  Reflect.set(patch, "maxTurns", 999);
+  // HARNESS_PRESETS.low values should be unchanged
+  assert.strictEqual(HARNESS_PRESETS.low.values.maxTurns, 3);
+  // patch result is a fresh copy each call
+  const patch2 = harnessPresetPatch("low");
+  assert.strictEqual(patch2.maxTurns, 3);
+});
+
+test("harnessPresetName reports exact matches and custom", () => {
+  // medium preset match
+  assert.strictEqual(
+    harnessPresetName({ ...HARNESS_PRESETS.medium.values }),
+    "medium",
+  );
+  // absolute preset match
+  assert.strictEqual(
+    harnessPresetName({ ...HARNESS_PRESETS.absolute.values }),
+    "absolute",
+  );
+  // custom for a full settings object that deviates from every level
+  assert.strictEqual(
+    harnessPresetName({ ...HARNESS_PRESETS.low.values, maxTurns: 5 }),
+    "custom",
+  );
+  // low preset match
+  assert.strictEqual(
+    harnessPresetName({ ...HARNESS_PRESETS.low.values }),
+    "low",
+  );
+});
+
+test("harnessPresetName respects HARNESS_PRESET_LEVELS order for first match", () => {
+  assert.strictEqual(harnessPresetName(HARNESS_PRESETS.low.values), "low");
+  assert.strictEqual(
+    harnessPresetName(HARNESS_PRESETS.absolute.values),
+    "absolute",
+  );
+});
+
+test("harnessPresetView returns array with active flag", () => {
+  const view = harnessPresetView(HARNESS_PRESETS.medium.values);
+  assert.ok(view.length === HARNESS_PRESET_LEVELS.length);
+  // exactly one level should be active (the one matching these settings)
+  const activeCount = view.filter((v) => v.active).length;
+  assert.ok(activeCount >= 1, "at least one level should be active");
+  // the medium level should be active
+  const mediumEntry = view.find((v) => v.level === "medium");
+  assert.ok(mediumEntry !== undefined);
+  assert.ok(mediumEntry.active === true);
+  // low should NOT be active when viewing medium settings
+  const lowEntry = view.find((v) => v.level === "low");
+  assert.ok(lowEntry !== undefined);
+  assert.ok(lowEntry.active === false);
+});
+
+test("harnessPresetView labels and descriptions match preset", () => {
+  const view = harnessPresetView(HARNESS_PRESETS.xhigh.values);
+  for (const entry of view) {
+    assert.ok(entry.label.length > 0, `${entry.level} label empty`);
+    assert.ok(entry.description.length > 0, `${entry.level} description empty`);
+  }
+});
+
+test("expandHarnessPresetPatch passes a body without preset through unchanged", () => {
+  const body = { maxQueuedRuns: 4 };
+  assert.strictEqual(expandHarnessPresetPatch(body), body);
+});
+
+test("expandHarnessPresetPatch expands a level to its whole profile", () => {
+  assert.deepEqual(expandHarnessPresetPatch({ preset: "high" }), {
+    ...HARNESS_PRESETS.high.values,
+  });
+  // The expansion is a fresh object: mutating it never touches the registry.
+  const expanded = expandHarnessPresetPatch({ preset: "low" });
+  Reflect.set(expanded, "maxTurns", 999);
+  assert.strictEqual(HARNESS_PRESETS.low.values.maxTurns, 3);
+});
+
+test("expandHarnessPresetPatch refuses mixed, non-string and unknown presets by name", () => {
+  assert.throws(
+    () => expandHarnessPresetPatch({ preset: "high", maxQueuedRuns: 4 }),
+    /Preset cannot be combined with other settings \(maxQueuedRuns\)/,
+  );
+  assert.throws(
+    () => expandHarnessPresetPatch({ preset: 42 }),
+    /Invalid preset: expected a string level, got number/,
+  );
+  assert.throws(
+    () => expandHarnessPresetPatch({ preset: "bogus" }),
+    /Unknown harness preset bogus/,
+  );
 });

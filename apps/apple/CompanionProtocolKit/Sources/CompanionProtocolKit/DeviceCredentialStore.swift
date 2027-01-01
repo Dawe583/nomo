@@ -16,6 +16,14 @@ public struct DeviceCredential: Codable, Equatable, Sendable {
     public let issuedAt: String
     public let expiresAt: String
 
+    private enum CodingKeys: String, CodingKey {
+        case deviceId
+        case workspaceId
+        case token
+        case issuedAt
+        case expiresAt
+    }
+
     public init(deviceId: String, workspaceId: String, token: String, issuedAt: String, expiresAt: String) throws {
         // The identities come from the handshake and the scopes from the
         // pairing receipt, so they are bounded the same way the HTTP client
@@ -33,6 +41,17 @@ public struct DeviceCredential: Codable, Equatable, Sendable {
         self.token = token
         self.issuedAt = issuedAt
         self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            deviceId: values.decode(String.self, forKey: .deviceId),
+            workspaceId: values.decode(String.self, forKey: .workspaceId),
+            token: values.decode(String.self, forKey: .token),
+            issuedAt: values.decode(String.self, forKey: .issuedAt),
+            expiresAt: values.decode(String.self, forKey: .expiresAt)
+        )
     }
 
     /// Whether the credential is still inside the lifetime the executor
@@ -57,9 +76,18 @@ public struct DeviceCredential: Codable, Equatable, Sendable {
     }
 }
 
-extension DeviceCredential: CustomStringConvertible, CustomDebugStringConvertible {
+extension DeviceCredential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String { redactedSummary }
     public var debugDescription: String { redactedSummary }
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            ("deviceId", deviceId),
+            ("workspaceId", workspaceId),
+            ("token", "<redacted>"),
+            ("issuedAt", issuedAt),
+            ("expiresAt", expiresAt),
+        ], displayStyle: .struct)
+    }
 }
 
 public enum DeviceCredentialError: Error, Equatable, Sendable {
@@ -112,17 +140,33 @@ public struct KeychainDeviceCredentialStore: DeviceCredentialStore {
         do {
             data = try await keychain.read(account: account)
         } catch let error as KeychainStoreError {
+            if case .invalidData = error {
+                try await deleteCorruptCredential()
+                return nil
+            }
             throw DeviceCredentialError.storageUnavailable(error.status)
         }
         guard let data else { return nil }
         // A credential that cannot be decoded is not a credential the client can
-        // present, and keeping it would mean reporting a paired device that
-        // fails on its first request. It is dropped, not surfaced.
-        guard let credential = try? JSONDecoder().decode(DeviceCredential.self, from: data) else { return nil }
-        return credential
+        // present. Remove it before reporting an empty store, or callers could
+        // claim local removal succeeded while the token bytes remained stored.
+        do {
+            return try JSONDecoder().decode(DeviceCredential.self, from: data)
+        } catch {
+            try await deleteCorruptCredential()
+            return nil
+        }
     }
 
     public func remove() async throws {
+        do {
+            try await keychain.delete(account: account)
+        } catch let error as KeychainStoreError {
+            throw DeviceCredentialError.storageUnavailable(error.status)
+        }
+    }
+
+    private func deleteCorruptCredential() async throws {
         do {
             try await keychain.delete(account: account)
         } catch let error as KeychainStoreError {

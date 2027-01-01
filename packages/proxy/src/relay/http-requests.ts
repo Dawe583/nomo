@@ -105,6 +105,12 @@ export function createHttpRequestRelay(options: HttpRequestRelayOptions): HttpRe
     try {
       for (const message of messages) {
         if (isRequest(message)) {
+          // Validate the id before anything is dispatched: a batch whose
+          // later member carries an id the session cannot represent must be
+          // refused here, not after the earlier members already went upstream.
+          if (!validRequestId(message.id)) {
+            throw new TypeError("JSON-RPC request id must be a non-empty string or a safe integer");
+          }
           if (pendingByAgent.has(message.id) || seenIds.has(message.id)) {
             throw new TypeError("Duplicate JSON-RPC request id");
           }
@@ -177,40 +183,48 @@ export function createHttpRequestRelay(options: HttpRequestRelayOptions): HttpRe
       return;
     }
 
-    if (isProgressNotification(message)) {
-      // The token on the wire is the id this session minted for the request,
-      // so the routing key is typed and read from the upstream frame. What the
-      // agent receives is Session's translation, carrying the agent's own
-      // token back.
-      const upstreamToken = readIdParam(message.params, "progressToken");
-      const translated = session.translateInbound(message);
-      if (upstreamToken !== null && translated !== null && isNotification(translated)) {
-        pendingByUpstream.get(upstreamToken)?.pending.writeSse(translated);
+    // Session translation refuses ids it cannot represent, and a hostile
+    // upstream chooses the ids here. The refusal must drop this one frame
+    // through the same named-error path as malformed JSON, never throw back
+    // into whoever pumps upstream lines.
+    try {
+      if (isProgressNotification(message)) {
+        // The token on the wire is the id this session minted for the request,
+        // so the routing key is typed and read from the upstream frame. What the
+        // agent receives is Session's translation, carrying the agent's own
+        // token back.
+        const upstreamToken = readIdParam(message.params, "progressToken");
+        const translated = session.translateInbound(message);
+        if (upstreamToken !== null && translated !== null && isNotification(translated)) {
+          pendingByUpstream.get(upstreamToken)?.pending.writeSse(translated);
+        }
+        return;
       }
-      return;
-    }
 
-    if (isResponse(message)) {
-      const entry = message.id === undefined ? undefined : pendingByUpstream.get(message.id);
-      const translated = session.translateInbound(message);
-      if (entry !== undefined && translated !== null && isResponse(translated)) {
-        entry.pending.complete(entry, translated);
+      if (isResponse(message)) {
+        const entry = message.id === undefined ? undefined : pendingByUpstream.get(message.id);
+        const translated = session.translateInbound(message);
+        if (entry !== undefined && translated !== null && isResponse(translated)) {
+          entry.pending.complete(entry, translated);
+        }
+        return;
       }
-      return;
-    }
 
-    if (isNotification(message)) {
-      const translated = relayNotification(message, session.maps).notification;
-      if (translated.method === "notifications/cancelled") {
-        const agentId = readIdParam(translated.params, "requestId");
-        if (agentId !== null) {
-          const entry = pendingByAgent.get(agentId);
-          if (entry !== undefined) {
-            entry.pending.cancel(entry, translated);
+      if (isNotification(message)) {
+        const translated = relayNotification(message, session.maps).notification;
+        if (translated.method === "notifications/cancelled") {
+          const agentId = readIdParam(translated.params, "requestId");
+          if (agentId !== null) {
+            const entry = pendingByAgent.get(agentId);
+            if (entry !== undefined) {
+              entry.pending.cancel(entry, translated);
+            }
           }
         }
+        return;
       }
-      return;
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)));
     }
   };
 
@@ -474,4 +488,9 @@ function readIdParam(params: Readonly<Record<string, unknown>> | undefined, key:
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function validRequestId(value: unknown): value is JsonRpcId {
+  return (typeof value === "string" && value !== "") ||
+    (typeof value === "number" && Number.isSafeInteger(value));
 }

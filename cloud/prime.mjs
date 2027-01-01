@@ -78,7 +78,7 @@ export function mountPrimeRoutes(app) {
     // is allowed to act in rather than to whoever happens to be signed in.
     const candidate = (
       await database().query(
-        `SELECT document->>'id' AS id FROM void_cloud_state
+        `SELECT document->>'id' AS id FROM public.void_cloud_state
           WHERE owner=$1 AND key LIKE 'session:%' AND document->>'agent'='prime-agent' AND (
             (document->>'status'='running' AND document->'primeJob'->>'state'='queued') OR
             (document->>'status' IN ('running','stopping') AND document->'primeJob'->>'state'='claimed'

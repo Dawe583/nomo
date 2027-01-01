@@ -20,6 +20,20 @@ test("a run of message deltas stays provisional until the message completes", ()
   assert.equal(streamPhase([]).streaming, false);
 });
 
+test("reasoning deltas are live streamed text until the run settles", () => {
+  const reasoning: Row[] = [
+    { type: "reasoning.delta", seq: 1, at: "2026-09-26T10:00:00Z", payload: { text: "Nejdřív" } },
+  ];
+  assert.equal(streamPhase(reasoning).streaming, true);
+  assert.equal(
+    streamPhase([
+      ...reasoning,
+      { type: "run.status", seq: 2, at: "2026-09-26T10:00:01Z", payload: { status: "cancelled" } },
+    ]).streaming,
+    false,
+  );
+});
+
 test("a tool call between deltas does not settle an unfinished message", () => {
   const phase = streamPhase([
     { type: "message.delta", seq: 1, at: "2026-09-26T10:00:00Z", payload: { text: "Pracuji" } },

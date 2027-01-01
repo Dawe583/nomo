@@ -5,6 +5,8 @@ import { readLedgerFeed, type FeedPage, type LedgerFeedRecord } from "../../ledg
 import { exportTaint, taintFromLedger } from "../../ledger/src/taint/capture.ts";
 import type { TaintGraph } from "../../ledger/src/taint/graph.ts";
 import { neighbors, type TaintNeighborhood } from "../../ledger/src/taint/query.ts";
+import type { PublicKeyLookup } from "../../ledger/src/verify.ts";
+import { resolveVerificationKey } from "../../ledger/src/verify-key.ts";
 
 export type TaintCommandIo = {
   readonly stdout: (line: string) => void;
@@ -14,8 +16,9 @@ export type TaintCommandIo = {
 
 export type TaintCommandOptions = {
   readonly readFeed?: typeof readLedgerFeed;
-  readonly loadGraph?: (ledger: ResolvedLedger) => Promise<TaintGraph>;
+  readonly loadGraph?: (ledger: ResolvedLedger, publicKey?: PublicKeyLookup) => Promise<TaintGraph>;
   readonly exportGraph?: (graph: TaintGraph) => string | unknown;
+  readonly publicKey?: PublicKeyLookup;
 };
 
 type TaintArgs = {
@@ -43,7 +46,12 @@ export async function runTaintCommand(
     const readFeed = options.readFeed ?? readLedgerFeed;
     const page = await readFeed(parsed.ledger.path);
     const record = findRecord(page, parsed.seq);
-    const graph = await (options.loadGraph ?? loadTaintGraph)(parsed.ledger);
+    // The graph is the security-critical read: when the operator has pinned a
+    // verification key (trust file or NOMO_VERIFY_KEY), the whole chain must
+    // verify against it or the command fails closed. Without a key the
+    // hash-chain integrity check still applies, exactly as before.
+    const verificationKey = options.publicKey ? undefined : await resolveVerificationKey({ env: io.env ?? process.env });
+    const graph = await (options.loadGraph ?? loadTaintGraph)(parsed.ledger, options.publicKey ?? verificationKey?.publicKey);
     const neighborhood = neighbors(graph, record.digest, parsed.depth);
     if (neighborhood.nodes.length === 0) throw new Error(`taint graph has no node for seq ${record.seq}`);
     if (parsed.json) {
@@ -124,8 +132,8 @@ function findRecord(page: FeedPage, seq: number): LedgerFeedRecord {
   return record;
 }
 
-async function loadTaintGraph(ledger: ResolvedLedger): Promise<TaintGraph> {
-  return taintFromLedger(ledger.dir, ledger.workspace);
+async function loadTaintGraph(ledger: ResolvedLedger, publicKey?: PublicKeyLookup): Promise<TaintGraph> {
+  return taintFromLedger(ledger.dir, ledger.workspace, { publicKey });
 }
 
 function printJson(

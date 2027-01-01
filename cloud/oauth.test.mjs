@@ -19,7 +19,9 @@ test("OAuth uses random state and browser binding; supported providers use S256"
         client_secret: "must-not-leak",
         integration_slug: "nomo-agent-tools",
       },
-      "https://void-tui.vercel.app/api/integrations/" + id + "/callback",
+      "https://nomo-vercel-services.vercel.app/api/integrations/" +
+        id +
+        "/callback",
     );
     const b = authorization(
         id,

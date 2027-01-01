@@ -1,4 +1,5 @@
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,18 +9,22 @@ import { assertIsolated } from "../../../workbench/src/test-fixture.ts";
 import { WorkspaceTui, renderWorkspace, commandSuggestions } from "./workspace.ts";
 import { stripAnsi, visibleLength } from "./layout.ts";
 
-async function fixture(t: test.TestContext, answer = "Fixture reply") {
+async function fixture(
+  t: test.TestContext,
+  answer = "Fixture reply",
+  options: { env?: Record<string, string>; fetcher?: typeof fetch } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), "nomo-parity-controls-"));
-  const env = { NOMO_DATA_DIR: root };
-  let app = new Workbench(env, async (url) =>
+  const env = { NOMO_DATA_DIR: root, ...options.env };
+  const fetcher: typeof fetch = async (url) =>
     String(url).endsWith("/models")
       ? Response.json({ data: [{ id: "fixture" }] })
       : Response.json({
           choices: [
-            { message: { role: "assistant", content: answer } },
+            { message: { role: "assistant", content: answer }, finish_reason: "stop" },
           ],
-        }),
-  );
+        });
+  let app = new Workbench(env, options.fetcher ?? fetcher);
   assertIsolated(root, env);
   t.after(async () => {
     await app.shutdown();
@@ -48,14 +53,20 @@ test("runs navigation keeps unknown outcomes and missing progress explicit", asy
   await app.settled();
   await ui.initialize();
   await ui.command("/runs");
-  assert.equal(ui.tab, "overview");
+  assert.equal(ui.tab, "runs");
   assert.equal(ui.items().length, 1);
   assert.match(ui.items()[0]!.label, /idle/);
-  assert.match(ui.items()[0]!.label, /progress unknown/);
+  assert.match(ui.items()[0]!.label, /progress not reported/);
   assert.doesNotMatch(ui.lines().join("\n"), /Completed runs/);
+  const activeSession = ui.sessionId;
   await ui.openSelected();
-  assert.match(ui.lines().join("\n"), /runId/);
-  assert.equal(ui.sessionId, session.id);
+  // The inspector names the run id it is showing instead of echoing a field
+  // name the operator never sees.
+  assert.match(ui.lines().join("\n"), /run id\s*:\s*[0-9a-f-]{36}/);
+  assert.match(ui.lines().join("\n"), /progress\s*:\s*not reported/);
+  // Inspecting a run is read-only: it never switches the active conversation.
+  assert.equal(ui.sessionId, activeSession);
+  assert.ok(session.id);
   // An unconfirmed runtime outcome must stay visible, never inferred complete.
   t.mock.method(app, "runs", () => [
     {
@@ -76,9 +87,17 @@ test("runs navigation keeps unknown outcomes and missing progress explicit", asy
     },
   ]);
   await ui.command("/runs");
-  assert.match(ui.items()[0]!.label, /unknown.*reconciliation required/);
+  assert.match(ui.items()[0]!.label, /unknown/);
+  assert.match(ui.items()[0]!.label, /progress not reported/);
+  // The unconfirmed outcome stays marked for reconciliation in the panel.
+  assert.match(ui.lines().join("\n"), /1 need reconciliation/);
   await ui.command("/status");
-  assert.match(ui.lines().join("\n"), /Run: unknown.*reconciliation required/);
+  // The status panel counts the unproven outcome instead of dropping it, and
+  // unrun probes stay unmeasured rather than becoming green.
+  assert.match(ui.lines().join("\n"), /⚙ STATUS/);
+  const runsCheck = ui.items().find((row) => row.check?.name === "runs");
+  assert.match(runsCheck?.lines.join("\n") ?? "", /1 run\(s\) need reconciliation/);
+  assert.match(ui.lines().join("\n"), /unmeasured/);
   for (const width of [40, 80, 120, 200]) {
     const lines = stripAnsi(renderWorkspace(ui, width, 24)).split("\n");
     assert.ok(lines.length <= 24);
@@ -86,16 +105,148 @@ test("runs navigation keeps unknown outcomes and missing progress explicit", asy
   }
 });
 
-test("provider status and setup action never hide unavailable NVIDIA behind another provider", async (t) => {
+test("runs rows carry measured tokens and elapsed time without overflowing narrow frames", async (t) => {
+  const { app, ui } = await fixture(t);
+  await app.configure({
+    baseUrl: "https://fixture.invalid/v1",
+    apiKey: "fixture",
+  });
+  const session = await app.start("Measure this run", "fixture");
+  await app.settled();
+  const base = app.get(session.id)!;
+  const runId = "run-measured";
+  const longModel = "fixture-model-with-a-name-that-keeps-going-past-the-row-width";
+  const view = {
+    ...base,
+    model: longModel,
+    events: [
+      {
+        seq: 1,
+        at: "2026-01-02T03:04:10.000Z",
+        kind: "tool",
+        type: "run.status",
+        text: "idle",
+        payload: { status: "idle" },
+        runId,
+        sessionId: session.id,
+      },
+      {
+        seq: 2,
+        at: "2026-01-02T03:04:11.000Z",
+        kind: "usage",
+        type: "usage.reported",
+        text: "usage",
+        payload: { total_tokens: 123, source: "provider" },
+        runId,
+        sessionId: session.id,
+      },
+    ],
+  };
+  t.mock.method(app, "allViews", () => [view]);
+  await ui.initialize();
+  await ui.command("/runs");
+  const row = ui.items()[0]!;
+  assert.match(row.label, /idle/);
+  assert.match(row.label, /123 tokens/);
+  assert.match(row.label, /1s/);
+  assert.ok(!row.label.includes(longModel), "the compact row truncates a long model name");
+  assert.match(row.lines.join("\n"), new RegExp(`Model: ${longModel}`));
+  assert.match(row.lines.join("\n"), /Tokens: 123 tokens/);
+  assert.match(row.lines.join("\n"), /Duration: 1s/);
+  for (const width of [40, 80]) {
+    const lines = stripAnsi(renderWorkspace(ui, width, 24)).split("\n");
+    assert.ok(lines.every((line) => visibleLength(line) <= width));
+  }
+  assert.match(ui.lines().join("\n"), /Esc returns to Chat/);
+});
+
+test("status shows the agent identity binding and separates local revoke from fleet revoke", async (t) => {
+  const { app, ui } = await fixture(t);
+  await app.configure({
+    baseUrl: "https://fixture.invalid/v1",
+    apiKey: "fixture",
+  });
+  const session = await app.start("Run to inspect", "fixture");
+  await app.settled();
+  const agentId = session.agent;
+  const runId = session.runId;
+  assert.ok(agentId, "the session carries an agent identity");
+  assert.ok(runId, "the session carries a run identity");
+
+  await ui.initialize();
+  await ui.command("/status");
+  const row = ui.items().find((item) => item.id === "identity:agent revocation");
+  assert.ok(row, "status carries an agent revocation row");
+  assert.match(row.label, /WARN · identity · agent revocation/);
+  const text = row.lines.join("\n");
+  assert.ok(text.includes("principal workbench-local"), text);
+  assert.ok(text.includes(`workspace ${session.workspace}`), text);
+  assert.ok(text.includes(`agent ${agentId}`), text);
+  assert.ok(text.includes(`run ${runId}`), text);
+  assert.match(text, /local agent revoke available/i);
+  assert.match(text, /fleet-wide revoke unavailable/i);
+  assert.match(text, /acknowledg/i);
+  for (const width of [40, 80, 120, 200]) {
+    const lines = stripAnsi(renderWorkspace(ui, width, 24)).split("\n");
+    assert.ok(lines.length <= 24);
+    assert.ok(lines.every((line) => visibleLength(line) <= width));
+  }
+});
+
+test("/revoke-agent requires confirmation and status then reports the durable local state", async (t) => {
+  const { app, ui } = await fixture(t);
+  await app.configure({
+    baseUrl: "https://fixture.invalid/v1",
+    apiKey: "fixture",
+  });
+  const session = await app.start("Run to revoke", "fixture");
+  const agentId = session.agent;
+  assert.ok(agentId, "the session carries an agent identity");
+  assert.ok(
+    commandSuggestions("/rev").some(([name]) => name === "/revoke-agent"),
+    "the revocation command is discoverable",
+  );
+
+  await ui.initialize();
+  await ui.command(`/revoke-agent ${agentId}`);
+  assert.ok(ui.confirmation, "revocation requires explicit confirmation");
+  assert.match(ui.confirmation.title, /LOCAL AGENT REVOKE/);
+  const review = ui.confirmation.lines.join("\n");
+  assert.match(review, /local Workbench/i);
+  assert.match(review, /new grants|new run/i);
+  assert.match(review, /fleet-wide revoke is unavailable/i);
+  assert.match(review, /other node/i);
+
+  await ui.confirm();
+  assert.equal(app.isAgentRevoked(agentId), true);
+  await assert.rejects(
+    app.start("another run", "fixture"),
+    /revoked/,
+    "a revoked agent cannot start a new session",
+  );
+  assert.match(ui.notice, /local agent .* revoked/i);
+
+  await ui.command("/status");
+  const row = ui.items().find((item) => item.id === "identity:agent revocation");
+  assert.ok(row, "status keeps the agent revocation row");
+  const text = row.lines.join("\n");
+  assert.ok(text.includes(`agent ${agentId}`), text);
+  assert.match(text, /agent revoked/i);
+  assert.match(text, /fleet-wide revoke unavailable/i);
+});
+
+test("provider status exposes setup-required without defaulting an unconfigured provider", async (t) => {
   const { app, ui } = await fixture(t);
   await ui.initialize();
   await ui.command("/status");
+  ui.selected = ui.items().findIndex((row) => row.id === "runtime:provider");
+  assert.notEqual(ui.selected, -1);
+  await ui.openSelected();
   assert.match(ui.lines().join("\n"), /setup-required/);
   await ui.command("/connect");
-  assert.match(ui.notice, /NVIDIA_API_KEY/);
-  // No provider is configured, so there is no provider id to report. The
-  // decision to ship no default deletes this assertion's premise: a workspace
-  // that has chosen nothing says nothing rather than naming a vendor.
+  assert.match(ui.notice, /Set an API key in the host environment/);
+  assert.match(ui.notice, /No key is accepted in chat/);
+  // No provider is configured, so setup is required without a vendor ID.
   assert.equal((await app.providerState()).providerId, null);
   ui.provider = {
     ...ui.provider!,
@@ -105,8 +256,97 @@ test("provider status and setup action never hide unavailable NVIDIA behind anot
     retryAt: "2026-09-22T12:00:00.000Z",
   };
   await ui.command("/status");
+  ui.selected = ui.items().findIndex((row) => row.id === "runtime:provider");
+  assert.notEqual(ui.selected, -1);
+  await ui.openSelected();
   assert.match(ui.lines().join("\n"), /rate-limited/);
-  assert.match(ui.lines().join("\n"), /2026-09-22T12:00:00.000Z/);
+  assert.match(ui.lines().join("\n"), /2026-09-\s*22T12:00:00\.000Z/);
+});
+
+test("unavailable provider preserves its failure and avoids assuming it is unconfigured", async (t) => {
+  const { ui } = await fixture(t);
+  await ui.initialize();
+  ui.provider = {
+    ...ui.provider!,
+    connected: false,
+    status: "unavailable",
+    detail: "Configured credential was rejected by the provider endpoint.",
+    retryAt: null,
+  };
+  await ui.command("/status");
+  ui.selected = ui.items().findIndex((row) => row.id === "runtime:provider");
+  assert.notEqual(ui.selected, -1);
+  await ui.openSelected();
+  const lines = ui.lines().join("").replace(/\s+/g, "");
+  assert.match(lines, /unavailable/);
+  assert.ok(
+    lines.includes("Configuredcredentialwasrejectedbytheproviderendpoint"),
+  );
+  assert.ok(
+    lines.includes(
+      "Reviewtheconfiguredcredentialandendpoint;confirmprovideravailabilitybeforeretrying",
+    ),
+  );
+  assert.ok(!lines.includes("Noproviderisconnected"));
+  assert.ok(!lines.includes("Run/connecttoattachone"));
+});
+
+test("bare /connect re-reads the host environment after a refused probe", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "nomo-controls-home-"));
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+  let online = false;
+  const { ui } = await fixture(t, "Fixture reply", {
+    env: { HOME: home, NVIDIA_API_KEY: "nvidia-fixture-key" },
+    fetcher: async (url) => {
+      if (!online) throw new Error("fixture connection failure");
+      return String(url).endsWith("/models")
+        ? Response.json({ data: [{ id: "fixture" }] })
+        : Response.json({
+            choices: [
+              {
+                message: { role: "assistant", content: "Fixture reply" },
+                finish_reason: "stop",
+              },
+            ],
+          });
+    },
+  });
+  await ui.initialize();
+  // A key was present and refused, so this is not "nothing configured".
+  assert.equal(ui.provider?.connected, false);
+  assert.equal(ui.provider?.setupRequired, false);
+  assert.equal(ui.provider?.status, "unavailable");
+  online = true;
+  await ui.command("/connect");
+  // Bare /connect is a fresh attempt, not a replay of the earlier refusal.
+  assert.equal(ui.provider?.connected, true);
+  assert.equal(ui.provider?.providerId, "nvidia");
+  assert.equal(ui.provider?.status, "ready");
+  assert.match(ui.notice, /connected/);
+});
+
+test("bare /connect reports an unavailable provider instead of asking for a key again", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "nomo-controls-home-"));
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+  const { ui } = await fixture(t, "Fixture reply", {
+    env: { HOME: home, NVIDIA_API_KEY: "nvidia-fixture-key" },
+    fetcher: async () => {
+      throw new Error("fixture connection failure");
+    },
+  });
+  await ui.initialize();
+  await ui.command("/connect");
+  assert.equal(ui.provider?.connected, false);
+  assert.equal(ui.provider?.setupRequired, false);
+  assert.equal(ui.provider?.status, "unavailable");
+  // An unconfigured workspace is told to set a key. A configured workspace
+  // whose key was rejected must not be told the key is missing.
+  assert.doesNotMatch(ui.notice, /Set an API key in the host environment/);
+  assert.match(ui.notice, /unavailable|rejected|failed/i);
 });
 
 test("projects and preset agents apply only to new conversations and projects survive restart", async (t) => {
@@ -279,7 +519,7 @@ test("custom agent files use Workbench validation and persist without broadening
     id: "notes-only",
     name: "Notes only",
     systemPrompt: "Summarize notes.",
-    allowedTools: ["void_workspace_read"],
+    allowedTools: ["nomo_workspace_read"],
     policyProfile: "default",
     maxTurns: 2,
     maxContextTokens: 4000,
@@ -560,7 +800,7 @@ test("/agents prints the system prompt it names as a field", async (t) => {
     id: "writer",
     name: "Writer",
     systemPrompt: "Only claim work the tool results prove.",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "default",
     maxTurns: 4,
     maxContextTokens: 4096,
@@ -655,9 +895,9 @@ test("running subagent cancellation requires confirmation and preserves capacity
   const app = new Workbench(env, async (url) => {
     if (String(url).endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     if (calls++ === 0)
-      return Response.json({ choices: [{ message: { role: "assistant", content: "Parent done" } }] });
+      return Response.json({ choices: [{ message: { role: "assistant", content: "Parent done" }, finish_reason: "stop" }] });
     await blocked;
-    return Response.json({ choices: [{ message: { role: "assistant", content: "Late child output" } }] });
+    return Response.json({ choices: [{ message: { role: "assistant", content: "Late child output" }, finish_reason: "stop" }] });
   });
   assertIsolated(root, env);
   t.after(async () => {
@@ -692,7 +932,7 @@ test("queued spawned-child cancellation is immediate and safe in the TUI", async
     if (String(url).endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     calls++;
     await blocked;
-    return Response.json({ choices: [{ message: { role: "assistant", content: "Done" } }] });
+    return Response.json({ choices: [{ message: { role: "assistant", content: "Done" }, finish_reason: "stop" }] });
   });
   assertIsolated(root, env);
   t.after(async () => {
@@ -766,6 +1006,7 @@ test("project confirmation exposes full-project data risk and requires an explic
   await app.configure({ baseUrl: "https://fixture.invalid/v1", apiKey: "fixture" });
   const root = await mkdtemp(join(tmpdir(), "nomo-project-consent-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "--quiet", root]);
   const ui = new WorkspaceTui(app, env);
   ui.prepareProjectAccess(root, [], "unavailable: no local image");
   assert.match(ui.confirmation!.title, /ALLOW THIS PROJECT/);

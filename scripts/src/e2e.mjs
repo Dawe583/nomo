@@ -236,8 +236,12 @@ async function runGapChecks() {
     assert.match(binSource, /ledgerDir/);
     assert.doesNotMatch(binSource, /ledger: \(\) => \{\}/);
   });
-  await check("fail-closed startup refuses to run without a ledger directory", async () => {
-    assert.match(binSource, /fail-closed posture requires a ledger directory/);
+  await check("fail-closed startup refuses to run without a ledger store or directory", async () => {
+    await assert.rejects(runProxy({
+      upstreamCommand: [process.execPath, "fixtures/e2e-server.mjs"],
+      policyPath: "fixtures/e2e-policy.yaml",
+      posture: "fail-closed",
+    }), /fail-closed posture requires a ledger store or ledger directory/);
   });
 }
 

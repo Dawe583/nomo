@@ -39,12 +39,17 @@ as client-callable tools.
 
 ## Filtered project workspace
 
-Open `/project-workspace` in the local Control Plane and enter the absolute
-root of a Git working tree. Workbench stores a private filtered copy under
-`project-workspaces/<rootDigest>` in its data directory. Only `source/` is
-available to the project sandbox; the original repository is never mounted.
-The private `control/baseline/` retains the confirmed snapshot for stable
-diffs and can use up to 1 GiB in addition to the filtered copy.
+The local API supports project access through `POST /api/project-workspace/access`
+with `{"path":"/absolute/path/to/git-root"}`; it accepts local requests only.
+The local Control Plane GUI exposes the `/project-workspace` page
+(`apps/control-plane/ui/src/project-workspace.tsx`); its routes remain local-only.
+The local capabilities surface reports `projectWorkspace` only for loopback
+requests; a remote-token request does not advertise the page.
+Workbench stores a private filtered copy under `project-workspaces/<rootDigest>`
+in its data directory. Only `source/` is available to the project sandbox; the
+original repository is never mounted. The private `control/baseline/` retains
+the confirmed snapshot for stable diffs and can use up to 1 GiB in addition to
+the filtered copy.
 
 The copy excludes VCS metadata, `.env*`, `.ssh`, `secrets` and `credentials`
 directories, known key/certificate/token file patterns, Git-ignored files,
@@ -58,7 +63,22 @@ allowlist `nomo_project_changes` for read-only status/diff and
 `nomo_project_exec` for commands in the filtered copy. Allowlisting
 `nomo_project_exec` alone does not enable review. Reconfirm the project after
 a Workbench restart; the saved-workspace catalog exposes metadata only, never
-the original path.
+the original path. Root-level `AGENTS.md` and `CLAUDE.md` are loaded from
+`control/baseline/`, verified against the filtered-copy manifest and labelled as
+untrusted project text. The same 32 KiB, regular-file and UTF-8 rules as project
+skills apply; refusals name the file. Accepted digests form part of the saved
+session binding, so changed project context cannot silently rebind after a
+restart (`project-context-files.test.ts`, `project-access.test.ts`).
+
+`nomo_project_read` and `nomo_project_search` are not implemented in the
+current Workbench. They are HP8 future scope described in
+`docs/NOMO-AGENT-HARNESS-SPEC.md` and `docs/HARNESS-LOOP-PLAN.md`; they are
+separate tools, not aliases of `nomo_project_changes`. Current source defines
+only `nomo_project_changes` (`packages/workbench/src/project-workspace.ts`) and
+`nomo_project_exec` (`packages/workbench/src/project-sandbox.ts`). Until HP8
+lands, the approved project tools are read-only `nomo_project_changes`
+(status/diff) and `nomo_project_exec` for a custom profile that explicitly
+allowlists it.
 
 Review changes in the local Control Plane. The UI pages paths by 50, shows one
 file diff and its exact digest, and requires a separate confirmation to apply
@@ -66,7 +86,18 @@ that one file. The API rejects stale digests or changed original files with
 `409`; it makes a backup before an atomic single-file write. Apply does not
 create commits, push, merge, or switch branches. Revoke removes agent access
 without deleting the copy; deleting a saved copy is a separate confirmed
-action and permanently loses its unapplied changes.
+action and permanently loses its unapplied changes. An assistant text reply
+alone is not proof that a requested file was created. Verify successful tool
+execution and inspect project status or the file diff before treating a write
+as complete. Project access, apply and saved-copy delete require the server's
+`normal` permission mode and are refused with `403` outside it; revoke remains
+available in every mode. Re-applying the same pending change returns
+`alreadyApplied` and writes nothing again. Apply writes one signed per-root
+metadata record with the relative path, change digest, operation and outcome,
+and no file content, diff or absolute path. It adds no fleet event. If the
+evidence append fails after a source write, the response is `500` and says the
+source may already have changed; do not blind-retry. This does not claim
+production deployment.
 
 ## AgentRunner broker
 
@@ -196,6 +227,12 @@ SSE function-call argument chunks are finalized in output order from the
 completed response; its `response_id` and usage are returned to the caller.
 The text-only `onDelta` callback redacts API-key matches across SSE delta
 boundaries; tool arguments and usage remain unchanged.
+The in-progress ChatGPT account profile accepts only the official
+`https://api.openai.com/v1` base and retains only safe error metadata
+(`code`, `param` and request ID), not provider error messages or raw bodies.
+Direct-admission `detail` errors retain their shape with the text redacted.
+The profile requires a streamed inference response and rejects a JSON reply.
+Its authentication lifecycle remains incomplete and is not ready for use.
 Incomplete, truncated, malformed, and failed streams are rejected; the reader stops and is
 cancelled after the terminal completion event. OpenAI API keys and Responses
 contracts are documented in the official
@@ -397,6 +434,12 @@ same owner-only directory. The host can provide `NOMO_WORKSPACE_KEY`; the
 desktop shell can source it from OS credential storage. This protects stored
 state from other accounts, not from the same user or copies of the directory.
 
+Workbench refuses to remove a lock whose PID no longer has a live process. To
+recover, stop every NOMO process that can write to this storage directory, then
+remove the corresponding `.lock` file. Do not delete the lock while any NOMO
+process may still be using the store. Older NOMO processes may still attempt
+automatic stale-lock recovery, so do not run them alongside this recovery.
+
 `/logout` removes saved provider profiles and any legacy API key copies from
 session configuration while keeping conversation history readable. Continuing a
 conversation requires reconnecting to its original provider endpoint and kind.
@@ -410,7 +453,42 @@ path. Logout does not revoke a key at the provider.
 The beta supports one active model run, 20 model turns per user message, 4096
 output tokens per turn and up to 100 retained sessions. Conversation messages and
 events persist in encrypted local workspace storage. Session context is limited
-to 200 messages. Signed tool ledgers remain on disk after runtime restart.
+to 200 messages; a run compacts the conversation with a model summary once it
+holds `autoCompactMessages` messages (150 by default), so a long conversation
+continues instead of ending at the cap (`auto-compaction.test.ts`). Signed tool
+ledgers remain on disk after runtime restart.
+
+`nomo_plan_update` replaces a session plan with at most 50 validated items
+(`pending`, `in_progress`, `done`), records the R0 call and persists the plan on
+`SessionView.plan`. The complete plan is returned to the model and exposed by
+the existing session API; invalid replacements leave the previous plan intact
+(`plan.test.ts`, `plan-tool.test.ts`).
+
+`nomo_delegate` (R1, held by default even without an agent profile) calls the
+existing `spawnSubagent` path with the provider call id as its idempotency key.
+The signed spawn record still precedes child registration and every child tool
+list is narrowed to the parent; delegation tools themselves are removed so
+model delegation is depth one. `nomo_subagent_result` (R0) verifies the child
+against the parent chain and returns either `pending` or the settled text with
+an explicit untrusted-result label (`delegate-tools.test.ts`,
+`delegate-tool.test.ts`).
+
+`nomo_session_search` is an opt-in R0 literal search over the same operator
+store. `sessionSearchEnabled` defaults to zero; enabling it offers bounded
+searches over titles and non-system messages, excluding the caller. Results are
+limited to eight 240-character excerpts from at most 100 conversations, with
+provider and connector redaction plus secret-shaped hit withholding. Disabling
+the setting filters later provider requests and refuses execution
+(`session-search.test.ts`, `session-search-tool.test.ts`).
+
+Operator goals (`startGoal`, `getGoal`, `cancelGoal`, `/api/sessions/:id/goal`,
+`nomo goal`) record one objective, a positive token budget up to 1,000,000
+tokens and up to four exact completion gates from `NOMO_HOOK_COMMANDS`. The
+model never receives gate command strings or raw gate stdout/stderr. After each
+settled run, passing gates complete the goal, budget or continuation exhaustion
+ends it as `budget_limited`, a failing gate over an unchanged workspace digest
+stops it as `stalled`, and only a changed workspace queues a bounded untrusted
+continuation (`goals.test.ts`, `goal-runtime.test.ts`).
 Assistant text streams to the UI. There is no claim of Codex, Claude Code or
 OpenCode process adapters, PTY, or desktop packaging. Those are separate AW
 work packages.
@@ -475,6 +553,52 @@ operator was shown, a rejection carries its reason, an unknown session reads
 404, and a digest nobody proposed is refused with the workbench's own sentence
 rather than as a silent no-op.
 
+Operator-tunable run limits live in one table (`packages/workbench/src/harness-settings.ts`,
+23 numeric limits plus the `refinementModel` selection, documented with every
+audited fixed literal in `docs/HARNESS-SETTINGS.md`). Every setting names its
+consumer symbols and is pinned by `packages/workbench/src/harness-settings.test.ts`
+and `packages/workbench/src/harness-wiring.test.ts`.
+
+The recursive learning return path is verified in two slices without ever
+reaching `decide`, policy or the agent's prompt:
+
+- Proposal outcome feedback (`packages/workbench/src/refinement-outcomes.ts`,
+  `Workbench.harnessOutcomes`, pinned by `refinement-outcomes.test.ts` and
+  `harness-outcome-feedback.test.ts`) feeds settled proposal fates back to the
+  reviewer within `maxPromptCharacters` and refuses an identical repeat of a
+  rejected or rolled-back edit set unless it cites newer signed records.
+- Descriptive refinement effect measurement (`measureRefinementEffect` in
+  `packages/workbench/src/harness-scores.ts`, `mineRefinementEffects` and
+  `formatEffectsForReview` in `packages/workbench/src/refinement-outcomes.ts`,
+  `Workbench.harnessEffects`) compares strictly disjoint pre-activation and
+  post-activation windows (`seq < activationSeq` vs `seq > activationSeq`,
+  bounded by rollback if rolled back), labels every unmeasured guardrail, and
+  reaches the reviewer and `nomo harness ratchet` as descriptive evidence only
+  (decision D1).
+
+Operator scope (`packages/workbench/src/operator-harness.ts`,
+`Workbench.promoteHarnessProposal`, `Workbench.demoteHarnessPromotion`,
+`Workbench.operatorHarnessEntries`, pinned by `operator-harness.test.ts` and
+`harness-operator-scope.test.ts`) closes the gap between conversations. Every
+conversation, branch and subagent has its own chain, so an approved lesson was
+read only where it was approved. A promotion signs the exact entries one
+activated refinement produced into the operator chain
+(`OPERATOR_HARNESS_WORKSPACE`), every run merges them into its retrieval set
+from the verified chain (a conversation's own entry with the same id wins), and
+a demotion ends them. A tampered operator chain fails the run before any
+provider request.
+
+End-to-end proof: `packages/workbench/src/harness-proof.test.ts` drives both a
+loopback HTTP MCP connector (hold + operator denial) and the real stdio
+`packages/proxy` transport (`fixtures/e2e-server.mjs`, direct policy denial)
+through refusal, deterministic rule mining, digest-approved activation, bounded
+retrieval (`contextEntryLimit`), H11 effect measurement, rollback, H10 repeat
+refusal and standalone offline verification (`packages/verifier/verify-ledger.mjs`).
+The observed transcript is recorded in
+`docs/superpowers/evidence/2026-11-21-h7-harness-proof.md`. The proof uses a
+local model test double and makes no claim about live third-party provider
+quality or coding-benchmark parity.
+
 The test `packages/workbench/src/compaction-summary.test.ts` proves the
 compaction summary. The compaction dropped the middle of the conversation and
 pasted the first three thousand characters of it back, so the turns nearest
@@ -507,8 +631,8 @@ it. Promotion to `deny` is an operator act: they read the count and write the
 rule themselves.
 
 The test `packages/workbench/src/harness-tools.test.ts` proves the two tools
-the agent may call: `void_harness_add` proposes a lesson and
-`void_harness_forget` proposes that one be forgotten. The tool writes a
+the agent may call: `nomo_harness_add` proposes a lesson and
+`nomo_harness_forget` proposes that one be forgotten. The tool writes a
 proposal, never a change: a proposal is inert until an operator approves its
 exact digest, and an approval is a human act with a human reading the text.
 An agent that could write its own instructions would be an agent that could

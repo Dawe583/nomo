@@ -519,10 +519,18 @@ The binary wires the static connector set. Check what is wired and which executo
 node packages/cli/bin/nomo.mjs replay --list-connectors
 ```
 
-Executors come from the host environment. For Postgres, set `NOMO_PG_URL` before apply. Without it, apply fails with a typed `ExecutorNotConfigured` error that names the missing variable. S3 replay additionally needs a host adapter and persisted replay metadata, which the local binary does not write yet. The connector end-to-end script proves replay and drift refusal in process:
+Executors come from the host environment. For Postgres, set `NOMO_PG_URL` before apply. Without it, apply fails with a typed `ExecutorNotConfigured` error that names the missing variable. S3 replay uses `NOMO_S3_ENABLED=1`, standard AWS credentials, `AWS_REGION`, and optional `NOMO_S3_ENDPOINT` for compatible loopback or service endpoints. A host must still capture snapshots and write the manifest through the connector API; replay does not invent missing capture metadata. The connector end-to-end script proves the in-process contract, while the wire verifier proves the production AWS SDK adapter and real CLI subprocess against the repository loopback fixture:
 
 ```sh
 node scripts/src/e2e-connectors.mjs
+node scripts/src/verify-s3-wire.mjs
+node scripts/src/disposable-postgres.mjs -- node scripts/src/verify-postgres-replay-wire.mjs
+```
+
+For the full local disposable-service gate in one sequential command:
+
+```sh
+node scripts/src/verify-local-real-service.mjs
 ```
 
 Drift refusal means the current target no longer matches the captured before image. Operationally:
@@ -537,7 +545,13 @@ NOMO refuses drift to avoid overwriting later human work.
 
 ## Taint
 
-Taint uses the verified ledger to show what later calls depend on a prior call.
+Taint shows the neighbourhood of a ledger entry: which later calls share its
+resources, and which depend on it through data edges. When a verification key
+is pinned (`nomo init --pin-verify-key` or NOMO_VERIFY_KEY), the CLI verifies
+the chain against it and fails closed on any mismatch; without a key only the
+hash-chain integrity check applies, so treat the output as an inspection aid.
+Most edges are resource co-access inference; explicit data-flow receipts are
+not yet emitted by production writers.
 
 ```sh
 node packages/cli/bin/nomo.mjs taint --ledger <ledger-dir-or-file> --seq <n>

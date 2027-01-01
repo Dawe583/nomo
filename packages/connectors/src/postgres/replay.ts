@@ -40,6 +40,19 @@ async function applyTransaction(exec: ReplayExecutor, steps: readonly InverseSte
       await exec.query(statement.sql, statement.params);
       applied.push(step.id);
     }
+    // The inverse is not done because the statements were dispatched. A rewrite
+    // rule, a swallowing trigger or a type coercion the driver accepted can
+    // leave the row different from the capture while every statement returns
+    // success, so the restored rows are read back inside the transaction and
+    // compared against the before-image, column by column. A mismatch rolls
+    // back and reports failure; a reported success now means the rows actually
+    // carry the captured values.
+    const restored = await currentRowsForImage(exec, image);
+    const verification = buildDriftReport(image, restored);
+    if (verification.drifted) {
+      await exec.rollback?.();
+      return { applied: [], refused: [{ stepId: "transaction", reason: "internal_error", report: `Restored rows did not match the capture: ${verification.report}` }] };
+    }
     await exec.commit?.();
     return { applied, refused: [] };
   } catch (error) {

@@ -11,7 +11,10 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { interpretSwiftRun, isSwiftMacroFlake } from "./check-tests-swift-result.mjs";
+import {
+  interpretSwiftRun,
+  isSwiftMacroFlake,
+} from "./check-tests-swift-result.mjs";
 
 const root = resolve(import.meta.dirname, "..", "..");
 const packagesDir = join(root, "packages");
@@ -23,11 +26,18 @@ const packagesDir = join(root, "packages");
  *
  * The default is generous on purpose. `packages/cli` runs the git.managed
  * conformance matrix against real repositories on disk and costs minutes
- * rather than seconds, which `.github/workflows/ci.yml` already budgets for
- * per step, so a bound tight enough to trip on that suite would report a
- * failure that never was. The job budget for the whole `pnpm test` step is 25
- * minutes across every suite, so no single suite can legitimately approach
- * this, and anything that does is wedged rather than slow.
+ * rather than seconds, so a bound tight enough to trip on that suite would
+ * report a failure that never was. The default is local test policy, not a
+ * hosted job budget; no remote CI is configured for this repository.
+ *
+ * Measured margins on the development machine (2026-12-05, otherwise
+ * idle): connectors completes in 288s, dominated by the git.managed
+ * files that wait real timeout and signal grace periods; the full
+ * typecheck orchestration is 230s cold and under 10s warm because
+ * tsbuildinfo persists locally. Under a saturated load average the
+ * serial suites stretch several-fold, so a timeout failure on a loaded
+ * machine is evidence of starvation first and a wedge second - rerun
+ * the single suite before believing it.
  *
  * `NOMO_SUITE_TIMEOUT_MS` overrides it, and accepts `0` to disable the bound
  * for a deliberate long run.
@@ -56,7 +66,11 @@ const results = [];
 const suites = [
   ...readdirSync(packagesDir)
     .sort()
-    .map((name) => ({ name, dir: join(packagesDir, name), runner: "packages" })),
+    .map((name) => ({
+      name,
+      dir: join(packagesDir, name),
+      runner: "packages",
+    })),
   // `apps/*` suites carry a label naming the directory they actually live in.
   // Printing them under `packages/` would send a reader chasing a failure to
   // the wrong tree.
@@ -64,7 +78,11 @@ const suites = [
   // dedicated entry here would run those 123 tests twice in one gate run and
   // double-count them in the totals. Listed in the log so a reader does not
   // re-add it.
-  { name: "control-plane", dir: join(root, "apps", "control-plane"), runner: "apps" },
+  {
+    name: "control-plane",
+    dir: join(root, "apps", "control-plane"),
+    runner: "apps",
+  },
   { name: "desktop", dir: join(root, "apps", "desktop"), runner: "apps" },
   { name: "scripts", dir: join(root, "scripts"), runner: "scripts" },
 ];
@@ -146,14 +164,12 @@ if (existsSync(paidDir)) {
 }
 
 /**
- * The two Python suites, which until now no local gate and no CI job ran.
+ * The Python suite, which until now no local gate ran.
  *
- * They are separate from every suite above because they are a different kind
- * of evidence. The Node suites read the repository with the interpreter that
- * is already installed; these two need a decision about which Python runs
- * them, and one of them needs the `mcp` SDK, which is a build requirement of
- * the hosted function rather than a test-only dependency. So the runner
- * probes for a usable interpreter and records what it tried.
+ * It is separate from every suite above because it is a different kind of
+ * evidence. The Node suites read the repository with the interpreter that is
+ * already installed; this one needs a decision about which Python runs it. So
+ * the runner probes for a usable interpreter and records what it tried.
  *
  * A suite that cannot run is reported as `UNRUN`, never as a pass, and is
  * excluded from the passing total. That distinction is the whole point: a
@@ -162,27 +178,13 @@ if (existsSync(paidDir)) {
  * quotes it.
  *
  * `UNRUN` is a named warning and does not fail the gate. The alternative,
- * failing, produces a gate that cannot pass on any machine lacking a build
- * dependency of the hosted function, and a gate that is always red is a gate
- * nobody runs. What is refused is the dishonest version: a suite that never
- * executed must never be counted as a pass, which is why it prints in its own
- * column and is subtracted from the total.
+ * failing, produces a gate that cannot pass on any machine lacking a usable
+ * interpreter, and a gate that is always red is a gate nobody runs. What is
+ * refused is the dishonest version: a suite that never executed must never be
+ * counted as a pass, which is why it prints in its own column and is
+ * subtracted from the total.
  */
 const pythonSuites = [
-  {
-    name: "appwrite-mcp",
-    dir: join(root, "apps", "appwrite-mcp"),
-    startDir: "apps/appwrite-mcp/tests",
-    topDir: "apps/appwrite-mcp",
-    // The SDK is a build requirement of the deployed function, so an ordinary
-    // checkout cannot import it and a failing gate on every such machine
-    // would be a gate nobody runs.
-    probe: "import mcp",
-    setup: [
-      "python3 -m venv /tmp/nomo-mcp-venv",
-      "/tmp/nomo-mcp-venv/bin/python -m pip install -r apps/appwrite-mcp/requirements.txt",
-    ],
-  },
   {
     name: "nomo-transport",
     dir: join(root, "python", "nomo-transport"),
@@ -196,19 +198,15 @@ const pythonSuites = [
 /**
  * The interpreters tried, in order.
  *
- * An explicit override comes first so a machine with the SDK somewhere else
- * than /tmp is not told it cannot run, and so CI can name the interpreter it
- * built. The documented virtual environment is next, then the system `python3`
- * for the suite that needs nothing. Each is reported with the reason it was
+ * An explicit override comes first so a machine whose interpreter lives
+ * elsewhere is not told it cannot run, and so CI can name the interpreter it
+ * built. The system `python3` is next. Each is reported with the reason it was
  * rejected, so a reader is never left guessing which interpreter the gate
- * meant. `NOMO_MCP_PYTHON` relocates the SDK environment and `NOMO_PYTHON`
- * overrides the interpreter outright; both exist so a machine that has the
- * SDK somewhere else, and a run that needs to reach the `UNRUN` branch, are
- * both expressible without editing this file.
+ * meant. `NOMO_PYTHON` overrides the interpreter outright, so a run that needs
+ * to reach the `UNRUN` branch is expressible without editing this file.
  */
 const pythonCandidates = [
   ...(process.env.NOMO_PYTHON ? [process.env.NOMO_PYTHON] : []),
-  process.env.NOMO_MCP_PYTHON ?? "/tmp/nomo-mcp-venv/bin/python",
   "python3",
 ];
 
@@ -305,6 +303,14 @@ const swiftSuites = [
     name: "apple-design",
     cwd: join(root, "apps", "apple", "NomoDesignSystem"),
   },
+  {
+    // The companion protocol contract, migrated to Swift Testing in
+    // ccf6e5b7 so it can run without a full Xcode install. Its first
+    // execution exposed the endpoint trailing-slash validation gap, so
+    // the suite has already paid for its place in the gate.
+    name: "apple-companion",
+    cwd: join(root, "apps", "apple", "CompanionProtocolKit"),
+  },
 ];
 
 /**
@@ -334,12 +340,17 @@ const SWIFT_FLAKE_ATTEMPTS = 5;
 
 function runSwiftSuite(suite) {
   const started = Date.now();
-  const available = spawnSync("swift", ["--version"], { encoding: "utf8" });
+  // These packages need Apple frameworks, so a Swift toolchain on Linux (the
+  // hosted runners ship one) cannot run them. That is UNRUN, not a failure.
+  const available =
+    process.platform === "darwin"
+      ? spawnSync("swift", ["--version"], { encoding: "utf8" })
+      : { status: 1 };
   const attempted = !available.error && available.status === 0;
   if (!attempted) {
     return {
       ...unrunResult(suite.name, "swift"),
-      tried: ["swift (not a working toolchain)"],
+      tried: ["swift (no working Apple toolchain)"],
       elapsed: Date.now() - started,
     };
   }
@@ -367,10 +378,10 @@ function runSwiftSuite(suite) {
     // The retry gate is deliberately inside the loop, not around it: each
     // flake attempt ends the preceding process, and the cleared .build is the
     // only state the next attempt bases its plan on.
-    if (
-      isSwiftMacroFlake({ output, status: run.status ?? 1, timedOut })
-    ) {
-      retryNotes.push(`attempt ${attempt + 1}: macro plugin flake, no tests ran`);
+    if (isSwiftMacroFlake({ output, status: run.status ?? 1, timedOut })) {
+      retryNotes.push(
+        `attempt ${attempt + 1}: macro plugin flake, no tests ran`,
+      );
       continue;
     }
     if (mapped.verdict === "unrun") {
@@ -427,10 +438,7 @@ const scriptSuites = [
     name: "apple-project",
     file: "scripts/src/check-apple-project.mjs",
   },
-  // The PTY regression ran only through the manual `test:tui` script, and
-  // manual commands rot: the 10-17 TUI upgrade left four of its markers stale
-  // and disabled the documents-tab undo shortcut with nothing watching. Gating
-  // it turns operator-visible breakage into a gate row every round.
+  // The PTY regression launches the active Node workspace renderer.
   {
     name: "tui-pty",
     command: ["python3", "scripts/src/verify-tui-terminal.py"],
@@ -438,21 +446,102 @@ const scriptSuites = [
     passes: "lines",
     unrunReason: "no python3 or the POSIX pty modules it needs",
   },
-  // The desktop shell's inline Rust tests (keychain naming, diagnostics
-  // allowlist, runtime readiness) compile the real Tauri app, which needs the
-  // icon set that prepare.mjs generates; an unprepared checkout is UNRUN with
-  // the setup steps named instead of a red gate for missing artifacts.
+  // The rust production frontend parity battery: every wave PTY driver
+  // against the real nomo-tui binary, plus cargo and the wire validation
+  // gates, in one artifact. Until 2026-12-04 the battery ran only when a
+  // human remembered scripts/rust-tui-pty/final_battery.sh, so the
+  // production default frontend had no recurring end-to-end gate at all -
+  // the same hole the companion protocol suite sat in. The parallel runner
+  // is the gate form: its isolation facts are documented in the script
+  // header, and its retry-once rule keeps machine-load flakes from
+  // drowning signal while the serial runner stays the authority.
   {
-    name: "desktop-rust",
-    command: ["node", "scripts/src/check-desktop-rust.mjs"],
-    passRegex: /desktop-rust: (\d+) rust tests passed/,
-    unrunPattern: /desktop-rust: UNRUN/,
-    unrunReason: "no cargo or the desktop icons were never prepared",
+    name: "rust-tui-battery",
+    command: ["bash", "scripts/rust-tui-pty/parallel_battery.sh"],
+    unrunPattern: /UNRUN: no cargo toolchain/,
+    passRegex: /BATTERY PASS: (\d+) drivers and gates green/,
+    unrunReason: "no cargo toolchain on this runner",
+  },
+  // The typecheck suite closes the hole the r19 integration proved
+  // empirically: `node --test` strips types without validating them, so a
+  // broken type import passes every test suite in this file while the
+  // compiler refuses it. Until now the typecheck lived only in `pnpm
+  // check`, a command nothing in the documented gate path invokes, and
+  // the wave runbook carried the tsc invocations as manual steps. The
+  // suite runs the root typecheck orchestration verbatim, so a newly
+  // added package is covered the day its manifest gains the script. The
+  // pass count is informational: the banner lines pnpm prints per
+  // project, because tsc itself is silent on success and the exit code
+  // is the real verdict.
+  {
+    name: "typecheck",
+    command: ["pnpm", "run", "typecheck"],
+    passCountPattern: /^> @[\w/-]+@[\w.]+ typecheck \//gm,
+    unrunReason: "no pnpm or TypeScript toolchain on this runner",
+  },
+  // The web build is the last compile surface no test reaches: the ui
+  // tests exercise sources through node --test, and a broken vite build
+  // (a bad import the typechecker tolerates through paths, a token
+  // regression in the generator) would otherwise first fail at deploy
+  // time. build-web.mjs is the canonical entry - it regenerates design
+  // tokens and runs the ui build, so gating it covers both. Deployment
+  // nitro packaging stays release evidence, heavier than a per-commit
+  // gate should be.
+  {
+    name: "web-build",
+    command: ["node", "scripts/src/build-web.mjs"],
+    passCountPattern: /^NOMO web build ready/gm,
+    unrunReason: "no node or vite toolchain on this runner",
+  },
+  // The serverless half of the deploy chain. Until now nitro build ran
+  // only in the release pipeline, which is how the workflow scan crawling
+  // into .worktrees/ stayed invisible for days: nothing offline exercised
+  // the artifact per commit even though the whole chain - nitro plus the
+  // static output validation - costs seconds and never touches a network.
+  {
+    name: "deploy-artifact",
+    command: ["node", "scripts/src/check-deploy-artifact.mjs"],
+    passCountPattern: /^NOMO cloud artifact verified/gm,
+    unrunReason: "no node toolchain on this runner",
+  },
+  // The work-graph integrity check rode the rust battery only, so a
+  // runner without a cargo toolchain (where the battery honestly reports
+  // UNRUN) would validate no graph state at all. The check is a second
+  // of work and independent of the toolchain, so it gates on its own.
+  {
+    name: "work-graph",
+    command: ["node", "scripts/src/work-graph-check.mjs"],
+    passCountPattern: /^graph-check: duplicate ids 0 \/ dangling deps 0 \/ done without evidence 0 \/ unbounded concurrency 0 \/ write overlaps 0 \/ invalid assignments 0 \/ ordering violations 0$/gm,
+    unrunReason: "no node runtime on this runner",
+  },
+  // The publish workflow stages and ships the CLI package with zero test
+  // execution in between, trusting the operator's local green run. The
+  // staging script itself is deterministic and offline, so the one thing
+  // that can silently rot - the packaging step - gates here as a smoke:
+  // stage into a private temp dir and validate the shape the publish
+  // depends on.
+  {
+    name: "package-staging",
+    command: ["node", "scripts/src/check-package-staging.mjs"],
+    passes: "lines",
+    unrunReason: "no node runtime on this runner",
   },
 ];
 
 function runScriptSuite(suite) {
   const started = Date.now();
+  // The hosted gate leaves the Rust terminal battery to its own manual job: on
+  // GitHub's runners it has not finished inside the suite budget.
+  if (
+    suite.name === "rust-tui-battery" &&
+    process.env.NOMO_SKIP_RUST_BATTERY === "1"
+  ) {
+    return {
+      ...unrunResult(suite.name, "script", "skipped by NOMO_SKIP_RUST_BATTERY"),
+      tried: ["run it with: bash scripts/rust-tui-pty/parallel_battery.sh"],
+      elapsed: 0,
+    };
+  }
   const [command, ...args] = suite.command ?? [
     process.execPath,
     join(root, suite.file),
@@ -477,14 +566,19 @@ function runScriptSuite(suite) {
   if (!timedOut && suite.unrunPattern?.test(output)) {
     return {
       ...unrunResult(suite.name, "script", suite.unrunReason),
-      tried: [output.split("\n").find((line) => suite.unrunPattern.test(line)) ?? ""],
+      tried: [
+        output.split("\n").find((line) => suite.unrunPattern.test(line)) ?? "",
+      ],
       elapsed: Date.now() - started,
     };
   }
   if (!timedOut && /is not on PATH/.test(output)) {
     return {
       ...unrunResult(suite.name, "script"),
-      tried: [output.split("\n").find((line) => /is not on PATH/.test(line)) ?? "not on PATH"],
+      tried: [
+        output.split("\n").find((line) => /is not on PATH/.test(line)) ??
+          "not on PATH",
+      ],
       elapsed: Date.now() - started,
     };
   }
@@ -495,9 +589,11 @@ function runScriptSuite(suite) {
       ? Number.parseInt(suitePass[1], 10)
       : suite.passes === "lines"
         ? (output.match(/^PASS:/gm) ?? []).length
-        : generated
-          ? Number.parseInt(generated[1], 10)
-          : -1;
+        : suite.passCountPattern
+          ? (output.match(suite.passCountPattern) ?? []).length
+          : generated
+            ? Number.parseInt(generated[1], 10)
+            : -1;
   return {
     name: suite.name,
     runner: "script",
@@ -529,12 +625,16 @@ function runSuite(name, dir, files, runner) {
   // the event loop alive past the timeout and defeat the bound entirely.
   // Node defaults to availableParallelism() - 1 concurrent test files.
   // Keep the gate serial to bound local CPU use.
-  const run = spawnSync("node", ["--test", "--test-concurrency=1", "--test-reporter=tap", ...files], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: suiteTimeoutMs > 0 ? suiteTimeoutMs : undefined,
-    killSignal: "SIGKILL",
-  });
+  const run = spawnSync(
+    "node",
+    ["--test", "--test-concurrency=1", "--test-reporter=tap", ...files],
+    {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: suiteTimeoutMs > 0 ? suiteTimeoutMs : undefined,
+      killSignal: "SIGKILL",
+    },
+  );
   // `spawnSync` reports its own deadline as a null status with an ETIMEDOUT
   // error, and the status is mapped to 1 further down, so without this the
   // timeout would print as an ordinary crash and name neither the cause nor
@@ -592,14 +692,14 @@ for (const r of results) {
   if (r.unrun) {
     const suite = pythonSuites.find((s) => s.name === r.name);
     console.log(
-      `  ${`${r.runner}/${r.name}`.padEnd(width)}  --- pass    0 fail  UNRUN: ${r.reason ?? "no interpreter could import the SDK it needs"}`,
+      `  ${`${r.runner}/${r.name}`.padEnd(width)}  --- pass    0 fail  UNRUN: ${r.reason ?? "no usable interpreter was found"}`,
     );
     console.log(`      tried: ${(r.tried ?? []).join(", ")}`);
     if (!suite) continue;
     for (const step of suite.setup ?? [])
       console.log(`      then run: ${step}`);
     console.log(
-      `      ${process.env.NOMO_MCP_PYTHON ?? "/tmp/nomo-mcp-venv/bin/python"} -m unittest discover -s ${suite.startDir} -t ${suite.topDir}`,
+      `      ${process.env.NOMO_PYTHON ?? "python3"} -m unittest discover -s ${suite.startDir} -t ${suite.topDir}`,
     );
     continue;
   }
@@ -634,6 +734,17 @@ for (const r of results) {
           detail.push(next.slice(0, 160));
         }
       }
+    }
+    // Script suites (not TAP) fail with their own error phrasing, which
+    // none of the patterns above may match. Falling back to the tail of
+    // the output keeps the cause visible - a failing step almost always
+    // says so on its way out - instead of the empty-detail dead end.
+    if (detail.length === 0) {
+      const tail = lines
+        .map((l) => l.trimEnd())
+        .filter((l) => l.length > 0)
+        .slice(-12);
+      detail.push(...tail.map((l) => l.slice(0, 160)));
     }
     console.log(
       detail

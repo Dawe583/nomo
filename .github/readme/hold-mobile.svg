@@ -1,0 +1,33 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" width="480" height="338" viewBox="0 0 480 338" fill="#ecfaff">
+<title>Two simulated Postgres holds</title>
+<style>
+#still:target *{animation:none!important}
+ text{font:19px Menlo,Consolas,monospace}
+ .count{font:bold 28px Arial,sans-serif}
+ @media (prefers-reduced-motion:no-preference){
+  .signal{animation:review 5s ease-in-out infinite}
+  .later{animation-delay:-2.5s}
+ }
+ @keyframes review{0%,15%{stroke-dashoffset:30}65%,100%{stroke-dashoffset:-138}}
+</style>
+<rect width="480" height="338" fill="#08111e" rx="16"/>
+<path d="M0 54H480M20 194H460" stroke="#30455b"/>
+<text x="20" y="34" fill="#85fff1">❯ postgres.row.delete</text>
+<text x="460" y="34" text-anchor="end" fill="#a5bdd4" style="font-size:15px">SIMULATION</text>
+<g transform="translate(22 98)">
+ <text class="count">41,883 rows</text>
+ <text x="436" text-anchor="end" fill="#b4cfe4">status = 'draft'</text>
+ <text y="54" fill="#ffda98">HOLD</text>
+ <path d="M62 47H188" stroke="#30455b" stroke-width="2"/>
+ <path d="M62 47H188" stroke="#ff8c7d" stroke-width="4" stroke-dasharray="24 200" class="signal"/>
+ <text x="436" y="54" text-anchor="end" fill="#ff8c7d">DENIED / 0 deleted</text>
+</g>
+<g transform="translate(22 238)">
+ <text class="count">2 rows</text>
+ <text x="436" text-anchor="end" fill="#b4cfe4">id in (17, 23)</text>
+ <text y="54" fill="#ffda98">HOLD</text>
+ <path d="M62 47H188" stroke="#30455b" stroke-width="2"/>
+ <path d="M62 47H188" stroke="#77ffdc" stroke-width="4" stroke-dasharray="24 200" class="signal later"/>
+ <text x="436" y="54" text-anchor="end" fill="#77ffdc">APPROVED / 2 deleted</text>
+</g>
+</svg>

@@ -188,6 +188,9 @@ function validateApprovalRequest(request) {
 }
 
 function validateApprovalResponse(request, response) {
+  // `denied` can be an approval decision receipt or a refusal before the
+  // operation is authorized. The latter carries an error and no receipt.
+  if (response.outcome === "denied" && response.body === undefined && response.error !== undefined) return;
   if (response.outcome !== "succeeded" && response.outcome !== "denied") {
     if (response.body !== undefined) throw new Error("approval.decide refusal body is invalid");
     return;
@@ -312,6 +315,7 @@ function validateSessionResponse(request, response) {
     if (Buffer.byteLength(canonicalJson(response.body), "utf8") > protocolLimitBounds.maxEventPageBytes) throw new Error("events.read page exceeds maxEventPageBytes");
     let previous = -1;
     for (const event of response.body.items) {
+      if (Buffer.byteLength(canonicalJson(event), "utf8") > protocolLimitBounds.maxEventBytes) throw new Error("events.read event exceeds maxEventBytes");
       exactObject(event, ["id", "sessionId", "runId", "seq", "at", "type", "kind", "schemaVersion", "summary", "metadata"], ["id", "sessionId", "seq", "at", "type", "kind", "schemaVersion"], "events.read event");
       timestamp(event.at, "events.read event at");
       if (event.runId !== undefined) text(event.runId, "events.read event runId");

@@ -20,7 +20,6 @@ export interface Probe {
   readonly run: (call: ProbeCall, exec: ProbeExecutor) => Promise<ProbeResult>;
 }
 
-const BLAST_KEYS = ["rows", "count", "limit", "n"] as const;
 
 export function pickProbes(connectorId: string): readonly Probe[] {
   if (connectorId === "postgres") return postgresProbes;
@@ -28,13 +27,6 @@ export function pickProbes(connectorId: string): readonly Probe[] {
   return [];
 }
 
-export function fallbackBlastRadius(args: Readonly<Record<string, unknown>>): number | undefined {
-  for (const key of BLAST_KEYS) {
-    const value = args[key];
-    if (typeof value === "number" && Number.isFinite(value)) return value;
-  }
-  return undefined;
-}
 
 import { countProbe, cascadeProbe } from "./postgres.ts";
 import { objectCountProbe, versioningProbe } from "./s3.ts";

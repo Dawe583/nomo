@@ -1,9 +1,11 @@
 import type { Model, ModelMessage, ModelReply, ToolCall } from "../provider.ts";
-import { ProviderRequestError } from "../provider.ts";
+import { ProviderRequestError, parseRetryAfter } from "../provider.ts";
 import { defaultHarnessSettings, type HarnessSettings } from "../harness-settings.ts";
 import type { ProviderAdapterConfig, ProviderClient, ProviderVertexOptions } from "./types.ts";
 import { PROVIDER_MODEL_MANIFEST } from "../provider-catalog.ts";
 import { isStandardVertexOptions, standardVertexBaseUrl } from "./google-vertex-config.ts";
+import { assertNoReasoningControl } from "./reasoning-control.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 type GooglePart = {
   text?: string;
@@ -124,7 +126,10 @@ export class GoogleGenerativeAIAdapter implements ProviderClient {
     tools: readonly unknown[],
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
+    _onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply> {
+    assertNoReasoningControl("google-generative-ai", options?.reasoning);
     const system = messages.filter(message => message.role === "system").map(message => message.content ?? "").join("\n\n");
     const toolNames = new Map<string, string>();
     for (const message of messages) for (const call of message.tool_calls ?? []) toolNames.set(call.id, call.function.name);
@@ -199,8 +204,9 @@ export class GoogleGenerativeAIAdapter implements ProviderClient {
         signal,
       });
       if (response.ok) return response;
+      const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
       await response.body?.cancel().catch(() => {});
-      throw new ProviderRequestError(response.status);
+      throw new ProviderRequestError(response.status, undefined, retryAfter);
     } catch (error) {
       if (error instanceof ProviderRequestError) throw error;
       if (signal.aborted) {

@@ -208,6 +208,12 @@ public HTTP endpoint for claude.ai or the Vercel chat application.
   A failed operation did not dispatch; an unknown operation must be reconciled.
 - Disk full: capture failure prevents dispatch; failure after commit is unknown.
   Free space without deleting recovery artifacts, then reconcile.
+- Reverse-path before-images are best-effort coverage: capture runs in a separate
+  transaction from the forwarded mutation, and a non-deterministic predicate
+  (`now()`, `random()`, volatile functions) need not select the rows the mutation
+  actually hits. Intervening writes surface as drift refusals at recovery time,
+  but a captured image can silently mis-cover the mutation scope. Treat reverse
+  recovery of non-deterministic predicates as operator-reviewed, not automatic.
 
 Run the offline suite with `pnpm test:reverse`. The real database verification
 script requires `NOMO_RECOVERY_DATABASE_TEST=1`, a direct `DATABASE_URL` targeting

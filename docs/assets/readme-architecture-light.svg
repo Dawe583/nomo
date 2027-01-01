@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-labelledby="archTitle archDesc">
+  <title id="archTitle">NOMO layered architecture and trust boundaries</title>
+  <desc id="archDesc">Three tiers. Operator and agent surfaces are the Rust TUI, the Control Plane GUI, the Operator CLI and the App SDK. The governance and control spine is the Workbench, the MCP Proxy, the Reversibility Registry and the Policy Engine. Evidence, recovery and targets are the signed hash-chained ledger, the managed recovery runtime, the connectors and the independent offline verifier.</desc>
+  <defs>
+    <marker id="arrowHead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#6b6b73"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="440" fill="#ffffff"/>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" font-weight="600" letter-spacing="1.8" fill="#6b6b73">
+    <text x="40" y="70">OPERATOR</text>
+    <text x="40" y="84">AND AGENT</text>
+    <text x="40" y="98">SURFACES</text>
+
+    <text x="40" y="202">GOVERNANCE</text>
+    <text x="40" y="216">AND CONTROL</text>
+    <text x="40" y="230">SPINE</text>
+
+    <text x="40" y="334">EVIDENCE,</text>
+    <text x="40" y="348">RECOVERY</text>
+    <text x="40" y="362">AND TARGETS</text>
+  </g>
+
+  <g stroke="#6b6b73" stroke-opacity="0.55" stroke-width="1.5" marker-end="url(#arrowHead)">
+    <line x1="310" y1="130" x2="310" y2="168"/>
+    <line x1="550" y1="130" x2="550" y2="168"/>
+    <line x1="790" y1="130" x2="790" y2="168"/>
+    <line x1="1030" y1="130" x2="1030" y2="168"/>
+
+    <line x1="310" y1="262" x2="310" y2="300"/>
+    <line x1="550" y1="262" x2="550" y2="300"/>
+    <line x1="790" y1="262" x2="790" y2="300"/>
+    <line x1="1030" y1="262" x2="1030" y2="300"/>
+  </g>
+
+  <g>
+    <rect x="200" y="42" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="202" y="58" width="3" height="52" rx="1.5" fill="#0040dd"/>
+    <text x="218" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Rust TUI</text>
+    <text x="218" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">packages/tui-rs</text>
+    <text x="218" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">ratatui client, default frontend</text>
+
+    <rect x="440" y="42" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="442" y="58" width="3" height="52" rx="1.5" fill="#0040dd"/>
+    <text x="458" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Control Plane GUI</text>
+    <text x="458" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">apps/control-plane/ui</text>
+    <text x="458" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">React and TypeScript operator UI</text>
+
+    <rect x="680" y="42" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="682" y="58" width="3" height="52" rx="1.5" fill="#0040dd"/>
+    <text x="698" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Operator CLI</text>
+    <text x="698" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/cli</text>
+    <text x="698" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">feed, approvals, replay, verify</text>
+
+    <rect x="920" y="42" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="922" y="58" width="3" height="52" rx="1.5" fill="#0040dd"/>
+    <text x="938" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">App SDK</text>
+    <text x="938" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/sdk</text>
+    <text x="938" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">in-process client, hold handles</text>
+  </g>
+
+  <g>
+    <rect x="200" y="174" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="202" y="190" width="3" height="52" rx="1.5" fill="#ff705e"/>
+    <text x="218" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Workbench</text>
+    <text x="218" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/workbench</text>
+    <text x="218" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">agent host and Harness</text>
+
+    <rect x="440" y="174" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="442" y="190" width="3" height="52" rx="1.5" fill="#ff705e"/>
+    <text x="458" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">MCP Proxy</text>
+    <text x="458" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/proxy</text>
+    <text x="458" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">stdio agent side, HTTP upstream</text>
+
+    <rect x="680" y="174" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="682" y="190" width="3" height="52" rx="1.5" fill="#ff705e"/>
+    <text x="698" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Reversibility Registry</text>
+    <text x="698" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/registry</text>
+    <text x="698" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">R0 to R3 cases and facts</text>
+
+    <rect x="920" y="174" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="922" y="190" width="3" height="52" rx="1.5" fill="#ff705e"/>
+    <text x="938" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Policy Engine</text>
+    <text x="938" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/policy + agent-policy</text>
+    <text x="938" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">Allow / Hold / Deny</text>
+  </g>
+
+  <g>
+    <rect x="200" y="306" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="202" y="322" width="3" height="52" rx="1.5" fill="#00a9bd"/>
+    <text x="218" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Signed Hash-Chained Ledger</text>
+    <text x="218" y="356" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/ledger</text>
+    <text x="218" y="374" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">Ed25519, canonical digest</text>
+
+    <rect x="440" y="306" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="442" y="322" width="3" height="52" rx="1.5" fill="#00a9bd"/>
+    <text x="458" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Managed Recovery Runtime</text>
+    <text x="458" y="356" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/runtime</text>
+    <text x="458" y="374" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">encrypted before-images</text>
+
+    <rect x="680" y="306" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="682" y="322" width="3" height="52" rx="1.5" fill="#00a9bd"/>
+    <text x="698" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Connectors</text>
+    <text x="698" y="356" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/connectors</text>
+    <text x="698" y="374" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">Postgres and S3 replay</text>
+
+    <rect x="920" y="306" width="220" height="84" rx="12" fill="#f2f2f7" stroke="#c6c6c7"/>
+    <rect x="922" y="322" width="3" height="52" rx="1.5" fill="#00a9bd"/>
+    <text x="938" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1c1c1e">Independent Verifier</text>
+    <text x="938" y="356" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0040dd">@nomo/verifier</text>
+    <text x="938" y="374" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" fill="#6b6b73">offline, zero dependencies</text>
+  </g>
+</svg>

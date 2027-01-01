@@ -28,7 +28,20 @@
  * Nothing here calls a model and nothing here writes. The state is plain data so
  * it can be reasoned about, and the effect is expressed as a value the caller
  * carries out.
+ *
+ * The storable form of that data lives here too (`persistTriggerState` and
+ * `restoreTriggerState`), because a snapshot written by one shape and read by
+ * another is a cooldown that silently disappears. The cooldown has to survive a
+ * restart: a state kept only in memory made "stop the process and start it
+ * again" a way to buy a free review.
  */
+
+import { verifyArm, type ArmAxis, type HarnessArm } from "./harness-arms.ts";
+import {
+  guardrailRegressionGate,
+  type GuardrailGate,
+  type SplitSummary,
+} from "./harness-scores.ts";
 
 /** What one round did. `not-run` means nothing was spent.
  *
@@ -318,4 +331,263 @@ export async function serviceTrigger(
     outcome: { kind: "ran", instructions: reviewed.instructions },
     startedAtBranchVersion: version,
   };
+}
+
+/**
+ * One trigger state as it is stored.
+ *
+ * Field for field the in-memory shape, with one deliberate difference in
+ * meaning rather than in type: a stored `inFlight: true` is a record that a
+ * round never finished, not a claim that one is running. `restoreTriggerState`
+ * explains what that buys and what it costs.
+ */
+export type PersistedTriggerState = {
+  readonly pending: boolean;
+  readonly manualReviewRequested: boolean;
+  readonly settledTurnsSinceReview: number;
+  readonly lastReviewAt: number | null;
+  /** Recorded as it stood. Never trusted as a live round on the way back in. */
+  readonly inFlight: boolean;
+  readonly branchVersion: number;
+  readonly pendingReview: string | null;
+};
+
+/**
+ * The storable form of one state.
+ *
+ * Written field by field rather than spread, so a field added to `TriggerState`
+ * later has to be given a persistence decision instead of entering the snapshot
+ * silently. A field that is stored without a restore rule is a field that
+ * quietly becomes its default on the next start.
+ */
+export function persistTriggerState(state: TriggerState): PersistedTriggerState {
+  return {
+    pending: state.pending,
+    manualReviewRequested: state.manualReviewRequested,
+    settledTurnsSinceReview: state.settledTurnsSinceReview,
+    lastReviewAt: state.lastReviewAt,
+    inFlight: state.inFlight,
+    branchVersion: state.branchVersion,
+    pendingReview: state.pendingReview,
+  };
+}
+
+/** A non-negative safe integer, or zero. A count this process wrote is never
+ * negative, fractional or beyond the safe range, so one that is cannot be
+ * trusted as a count and must not become a negative turn budget. */
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : 0;
+}
+
+/**
+ * One stored state, validated, with the two normalisations a restart needs.
+ *
+ * **A stored `inFlight: true` means the round never finished.** The process
+ * died between arming the round and writing its outcome back, so there is no
+ * round in flight to protect: restoring the flag would hold the `in-flight`
+ * refusal for the whole life of the next process and the gate would never open
+ * again. It is restored as `false`, and the review gate is re-entered from the
+ * timing facts below instead.
+ *
+ * **The interrupted round stamps the cooldown.** Its review may already have
+ * been paid for, and a restart must not buy a second one; the rule that every
+ * attempt stamps the cooldown, including a failed one, applies to an attempt
+ * the process died in the middle of. The cost is a delayed review after a
+ * crash, which is the direction this repository is willing to be wrong in.
+ *
+ * A stored timestamp in the future is treated the same way, for the same
+ * reason: it cannot be a real attempt time, and trusting it would hold the gate
+ * shut until the clock caught up. Clamping it to `now` keeps a full cooldown
+ * in force instead of an indefinite one.
+ *
+ * An entry that exists but whose timestamp cannot be read becomes `now` rather
+ * than `null`: `null` is a free review, and a record that cannot be parsed is
+ * not evidence that nothing was spent. A value that is not a state at all
+ * returns `undefined`, so a caller can tell a corrupt record from an empty one.
+ */
+export function restoreTriggerState(
+  value: unknown,
+  now: number,
+): TriggerState | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const record = value as Record<string, unknown>;
+  const stored =
+    typeof record.lastReviewAt === "number" && Number.isFinite(record.lastReviewAt)
+      ? record.lastReviewAt
+      : record.lastReviewAt === null
+        ? null
+        : now;
+  const interrupted = record.inFlight === true;
+  return {
+    pending: record.pending === true,
+    manualReviewRequested: record.manualReviewRequested === true,
+    settledTurnsSinceReview: count(record.settledTurnsSinceReview),
+    lastReviewAt:
+      interrupted || (stored !== null && stored > now) ? now : stored,
+    inFlight: false,
+    branchVersion: count(record.branchVersion),
+    pendingReview: typeof record.pendingReview === "string" ? record.pendingReview : null,
+  };
+}
+
+export type RestoredTriggerStates = {
+  readonly states: Map<string, TriggerState>;
+  /**
+   * True when storing what was read back would not reproduce the snapshot: an
+   * entry was dropped, normalised, or belonged to a session that is gone. The
+   * caller writes the cleaned snapshot once, so a repair is not repeated on
+   * every start.
+   */
+  readonly changed: boolean;
+};
+
+/**
+ * Every stored state, keyed by session, validated one entry at a time.
+ *
+ * A trigger belongs to a session. An entry whose session no longer exists is
+ * not state about anything the product can act on, and keeping it would grow
+ * the snapshot for the life of the workspace, so it is dropped rather than
+ * carried.
+ */
+export function restoreTriggerStates(
+  value: unknown,
+  now: number,
+  liveSessions: ReadonlySet<string>,
+): RestoredTriggerStates {
+  const states = new Map<string, TriggerState>();
+  if (value === undefined) return { states, changed: false };
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return { states, changed: true };
+  let changed = false;
+  for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
+    const state = restoreTriggerState(raw, now);
+    if (state === undefined || !liveSessions.has(id)) {
+      changed = true;
+      continue;
+    }
+    states.set(id, state);
+    if (JSON.stringify(persistTriggerState(state)) !== JSON.stringify(raw))
+      changed = true;
+  }
+  return { states, changed };
+}
+
+/* ------------------------------------------------------------------------- *
+ * Activation and rollback (H5), and activation from a sampled arm (R5).
+ *
+ * Pure decisions, like the trigger above: nothing here writes the chain. The
+ * caller carries out an approval or a rollback through the workbench, which
+ * records it signed. A bandit arm is a contextual-bandit choice, not trained
+ * policy; nothing here is reinforcement learning.
+ * ------------------------------------------------------------------------- */
+
+/** A proposal digest (64 hex) or an arm digest (`sha256:` + 64 hex). */
+const ACTIVATION_DIGEST = /^(?:sha256:)?[a-f0-9]{64}$/;
+
+export type ActivationDecision =
+  | { readonly activate: true; readonly digest: string }
+  | { readonly activate: false; readonly reason: string };
+
+/**
+ * Activation requires the operator to type the exact digest: no prefix, no
+ * trimming, no case folding, because a near match is an approval of something
+ * nobody read. A digest already rolled back is refused by name, so a variant
+ * that regressed returns only as a new proposal with a new digest.
+ */
+export function activationGate(
+  digest: string,
+  typed: unknown,
+  rolledBack: ReadonlySet<string>,
+): ActivationDecision {
+  if (!ACTIVATION_DIGEST.test(digest))
+    return { activate: false, reason: "The activation target has no well-formed digest." };
+  if (typeof typed !== "string" || typed.length === 0)
+    return { activate: false, reason: "Type the full digest to activate." };
+  if (typed !== digest)
+    return { activate: false, reason: "The typed digest does not match exactly. Type the full digest." };
+  if (rolledBack.has(digest))
+    return {
+      activate: false,
+      reason: `${digest} was rolled back. Re-activation needs a new proposal with a new digest.`,
+    };
+  return { activate: true, digest };
+}
+
+/** Every digest a signed rollback record names, read from ledger bodies. */
+export function rolledBackDigests(
+  entries: readonly { readonly body: unknown }[],
+): ReadonlySet<string> {
+  const digests = new Set<string>();
+  for (const entry of entries) {
+    const body = entry.body as Record<string, unknown> | null;
+    const refinement = body?.harnessRefinement as Record<string, unknown> | null | undefined;
+    if (typeof refinement?.rolledBackDigest === "string") digests.add(refinement.rolledBackDigest);
+  }
+  return digests;
+}
+
+export type GuardrailRollback = {
+  /** `rolled-back`: a measured guardrail got worse and the rollback ran.
+   * `kept`: every guardrail measured and none worse. `insufficient-data`: no
+   * measured regression, but a guardrail is unmeasured; nothing is rolled back
+   * on missing evidence, and nothing is called a pass either. */
+  readonly action: "rolled-back" | "kept" | "insufficient-data";
+  readonly digest: string;
+  readonly gate: GuardrailGate;
+};
+
+/**
+ * Roll an activation back when any measured guardrail regressed against the
+ * previous activation (H8's gate, no noise band). `rollback` is the one
+ * command, injected so the workbench writes the signed record; a failure
+ * propagates rather than reporting a rollback that did not happen.
+ */
+export async function rollbackOnGuardrailRegression(
+  digest: string,
+  previous: Readonly<Record<string, SplitSummary | undefined>>,
+  current: Readonly<Record<string, SplitSummary | undefined>>,
+  rollback: (digest: string) => Promise<unknown>,
+): Promise<GuardrailRollback> {
+  const gate = guardrailRegressionGate(previous, current);
+  if (gate.checks.some((check) => check.status === "regressed")) {
+    await rollback(digest);
+    return { action: "rolled-back", digest, gate };
+  }
+  return { action: gate.pass ? "kept" : "insufficient-data", digest, gate };
+}
+
+export type ArmActivationDecision =
+  | {
+      readonly activate: true;
+      readonly armId: string;
+      readonly axis: ArmAxis;
+      readonly value: number | string;
+      readonly digest: string;
+    }
+  | { readonly activate: false; readonly reason: string };
+
+/**
+ * Activate the arm a bandit sampled (R5). The activation names the arm and its
+ * digest, the arm must recompute its own digest, and the typed digest goes
+ * through `activationGate` like any other activation, so a rolled-back arm
+ * needs a new digest too.
+ */
+export function activateSampledArm(
+  arms: readonly HarnessArm[],
+  sampledArmId: string | null,
+  typed: unknown,
+  rolledBack: ReadonlySet<string>,
+): ArmActivationDecision {
+  if (sampledArmId === null)
+    return { activate: false, reason: "No arm was sampled; the search has stopped or never started." };
+  const arm = arms.find((candidate) => candidate.armId === sampledArmId);
+  if (!arm) return { activate: false, reason: `Unknown arm ${sampledArmId}.` };
+  if (!verifyArm(arm))
+    return { activate: false, reason: `Arm ${arm.armId} does not verify against its digest.` };
+  const gate = activationGate(arm.digest, typed, rolledBack);
+  if (!gate.activate) return gate;
+  return { activate: true, armId: arm.armId, axis: arm.axis, value: arm.value, digest: arm.digest };
 }

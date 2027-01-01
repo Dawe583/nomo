@@ -1,6 +1,6 @@
 {
   "name": "@nomo/runtime",
-  "version": "0.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -26,8 +26,8 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dawe583/void.git",
+    "url": "git+https://github.com/Dawe583/nomo.git",
     "directory": "packages/runtime"
   },
-  "homepage": "https://github.com/Dawe583/void/tree/main/packages/runtime"
+  "homepage": "https://github.com/Dawe583/nomo/tree/main/packages/runtime"
 }

@@ -149,6 +149,50 @@ test("Bedrock Mantle streaming redacts AWS credentials split across text deltas"
   assert.equal(reply.message.content, "prefix [redacted] [redacted] [redacted] suffix");
 });
 
+test("Bedrock Mantle forwards reasoning through its own redacting channel", async () => {
+  const secretAccessKey = "fixture-secret-access-key";
+  const events = [
+    { type: "response.reasoning_text.delta", delta: `prefix ${secretAccessKey.slice(0, 9)}` },
+    { type: "response.reasoning_text.delta", delta: `${secretAccessKey.slice(9)} reasoning suffix` },
+    { type: "response.output_text.delta", delta: "Answer." },
+    {
+      type: "response.completed",
+      response: {
+        id: "resp-reasoning",
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text: "Answer." }] }],
+        usage: { input_tokens: 2, output_tokens: 3, total_tokens: 5 },
+      },
+    },
+  ];
+  const client = createProviderClient(config, async () => new Response(
+    events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } },
+  ), {}, {
+    awsCredentialProvider: async () => ({
+      accessKeyId: "AKIAFIXTURE",
+      secretAccessKey,
+      sessionToken: "fixture-session-token",
+    }),
+  });
+  const answers: string[] = [];
+  const reasoning: string[] = [];
+
+  const reply = await client.complete(
+    config.model!,
+    [{ role: "user", content: "hello" }],
+    [],
+    new AbortController().signal,
+    delta => { answers.push(delta); },
+    delta => { reasoning.push(delta); },
+  );
+
+  assert.equal(reasoning.join(""), "prefix [redacted] reasoning suffix");
+  assert.equal(reasoning.join("").includes(secretAccessKey), false);
+  assert.equal(answers.join(""), "Answer.");
+  assert.equal(reply.message.content, "Answer.");
+});
+
 test("Bedrock Mantle concurrent completions keep signatures and redaction bound to their credentials", async () => {
   const secrets = {
     first: "first-secret-access-key",

@@ -51,6 +51,13 @@ const ROOT = "packages";
 const LICENCE_LINE = new Map([
   ["apps", { status: "container", why: "each child is classified on its own line below" }],
   [
+    ".pi",
+    {
+      status: "open",
+      why: "pi harness project-local subagent definitions; no product or paid code",
+    },
+  ],
+  [
     "apps/apple",
     {
       status: "open",
@@ -58,22 +65,12 @@ const LICENCE_LINE = new Map([
     },
   ],
   [
-    "apps/appwrite-mcp",
-    {
-      status: "open",
-      why: "a hosted function that serves the open registry and holds no credential",
-    },
-  ],
-  [
     "apps/control-plane",
     { status: "closed", why: "the hosted control plane, paid and closed" },
   ],
   [
-    "apps/desktop",
-    {
-      status: "open",
-      why: "the Tauri client, whose manifest already declares Apache 2.0",
-    },
+    "apps/landing",
+    { status: "open", why: "the static marketing landing page, covered by the root licence" },
   ],
   [
     "apps/tui-preview",
@@ -87,8 +84,11 @@ const LICENCE_LINE = new Map([
     },
   ],
   [".agents", { status: "open", why: "repository tooling, covered by the root licence" }],
+  [".devin", { status: "open", why: "agent instructions and repository tooling, covered by the root licence" }],
   [".github", { status: "open", why: "workflow definitions, covered by the root licence" }],
   [".gitlab", { status: "open", why: "issue templates, covered by the root licence" }],
+  [".nomo", { status: "open", why: "the tracked work graph, covered by the root licence" }],
+  [".ua", { status: "open", why: "generated repository understanding indexes, covered by the root licence" }],
   [".omp", { status: "open", why: "agent tooling, covered by the root licence" }],
   [".opencode", { status: "open", why: "agent definitions, covered by the root licence" }],
   [
@@ -112,6 +112,13 @@ const LICENCE_LINE = new Map([
     {
       status: "open",
       why: "the browser front end for the local workbench, and it makes no paid decision",
+    },
+  ],
+  [
+    "integrations",
+    {
+      status: "open",
+      why: "editor integrations (the Neovim launcher), covered by the root licence",
     },
   ],
   ["marketing", { status: "open", why: "site assets, covered by the root licence" }],
@@ -569,6 +576,19 @@ test("the classification lists did not drift from the tree", () => {
   }
 });
 
+function hasSubstantiveFile(path) {
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.name === ".DS_Store" || entry.name === "__pycache__") continue;
+    const child = join(path, entry.name);
+    if (entry.isDirectory()) {
+      if (hasSubstantiveFile(child)) return true;
+    } else if (!entry.name.endsWith(".pyc")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 test("the licence line covers every directory in the tree", () => {
   // The partition. `git ls-files` rather than readdirSync, because the question is
   // what the repository contains rather than what a build happened to leave
@@ -615,6 +635,7 @@ test("the licence line covers every directory in the tree", () => {
   for (const name of readdirSync("apps").sort()) {
     if (!statSync(join("apps", name)).isDirectory()) continue;
     const path = `apps/${name}`;
+    if (!hasSubstantiveFile(path)) continue;
     assert.ok(
       LICENCE_LINE.has(path),
       `${path} has no licence status in the gate. An unclassified app is not an open app.`,

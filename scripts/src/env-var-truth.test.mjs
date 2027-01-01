@@ -89,10 +89,6 @@ const TEST_ONLY_ENV_VARS = [
     why: "Read by the fake `node` that packages/cli's install-void.test.mjs writes into its fixture bin directory, not by the launcher under test.",
   },
   {
-    name: "NOMO_TEST_PACKAGED",
-    why: "apps/desktop/runtime.test.mjs uses it to switch between the packaged Tauri binary and the source checkout. Set in CI, read by the test's own guard.",
-  },
-  {
     name: "NOMO_TEST_PID_LOG",
     why: "Read by the fake `node` in install-void.test.mjs; the launcher under test never sees it.",
   },
@@ -121,12 +117,24 @@ const TEST_ONLY_ENV_VARS = [
     why: "A value of the `encryptionKeyEnv` config field in packages/cli/src/recovery-config.test.ts, asserted through the rendered config text. Same reason as NOMO_HEALTH_KEY.",
   },
   {
-    name: "NOMO_APPWRITE_PROJECT_ID",
-    why: "cloud/env.test.mjs uses it to prove the auth config does not alias an Appwrite project ID onto the gateway seal key. A synthetic identifier proving the boundary, not a setting an operator types.",
-  },
-  {
     name: "NOMO_NOT_HOME",
     why: "packages/ledger/src/env-compat.test.ts uses it to prove the legacy fallback does not alias a name that merely starts with NOMO_. Synthetic boundary fixture, never read by product code.",
+  },
+  {
+    name: "NOMO_NETWORK_PACKAGING_TEST",
+    why: "scripts/src/release-packaging.test.mjs uses it as an explicit opt-in for its npm-registry integration test. It controls the test runner, not product behavior.",
+  },
+  {
+    name: "NOMO_UPDATE_SNAPSHOTS",
+    why: "packages/cli/src/tui/visual-snapshots.test.ts reads it inside the test itself as the explicit operator opt-in that rewrites reviewed snapshot hashes. It controls the test harness, not product behavior.",
+  },
+  {
+    name: "NOMO_HOST_CLI_SMOKE",
+    why: "packages/workbench/src/agent-runners/host-cli.test.ts reads it inside the test itself to gate one explicitly approved local provider smoke. It controls the test harness, not product behavior.",
+  },
+  {
+    name: "NOMO_PROFILE_EXTRA",
+    why: "packages/workbench/src/agent-runners/host-cli.test.ts sets it as a hostile sentinel that must be filtered from the delegated host environment. The assertion proves absence, so product code must not read it.",
   },
   {
     name: "NOMO_A_B",
@@ -173,13 +181,17 @@ const legacyAliasedNames = (sourceText) => {
     ).exec(code);
     return declaration?.[1];
   };
-  for (const match of code.matchAll(/envValue\(\s*[^,()]+,\s*([^,()]+)\s*,?\s*\)/g)) {
+  for (const match of code.matchAll(
+    /envValue\(\s*[^,()]+,\s*([^,()]+)\s*,?\s*\)/g,
+  )) {
     const name = resolve(match[1].trim());
     if (name) names.add(name);
   }
   // Cloud's own env.mjs wrapper is called key-first: envValue("NOMO_X", env).
   // Both spellings are the same rule, so a name read that way is also owned.
-  for (const match of code.matchAll(/envValue\(\s*["'](NOMO_[A-Z0-9_]+)["']\s*,/g)) {
+  for (const match of code.matchAll(
+    /envValue\(\s*["'](NOMO_[A-Z0-9_]+)["']\s*,/g,
+  )) {
     names.add(match[1]);
   }
   const owned = /OWNED_ENV_KEYS[^=]*=\s*\[([\s\S]*?)\]/.exec(code);
@@ -191,7 +203,9 @@ const legacyAliasedNames = (sourceText) => {
 
 /** Every VOID_/NOMO_ name the given product source reads. */
 const knownEnvVars = (sourceText) => {
-  const found = new Set(Array.from(sourceText.matchAll(ENV_VAR), (match) => match[0]));
+  const found = new Set(
+    Array.from(sourceText.matchAll(ENV_VAR), (match) => match[0]),
+  );
   // A test that exercises the legacy spelling is not naming a dead variable:
   // the runtime really reads that `VOID_*` name when the current one is
   // absent. The alias covers exactly the names the fallback reaches.
@@ -380,17 +394,17 @@ test("every use of an unknown name is reported, so a rename cannot hide in a lon
 test("an allowlisted test-only name is accepted, and only that exact name", () => {
   const knownSource = "const dir = env.NOMO_DATA_DIR;";
   assert.deepEqual(
-    unknownEnvVars("process.env.NOMO_TEST_PACKAGED = '1';", knownSource),
+    unknownEnvVars("process.env.NOMO_TEST_ARGV_LOG = '1';", knownSource),
     [],
   );
   // The point of naming them individually rather than allowing the NOMO_TEST_
   // prefix: one character away from a real name is a typo, not a sentinel.
   assert.deepEqual(
     unknownEnvVars(
-      "process.env.NOMO_TEST_PACKAGED_LOG = '1';",
+      "process.env.NOMO_TEST_ARGV_LOGS = '1';",
       knownSource,
     ).map((f) => f.name),
-    ["NOMO_TEST_PACKAGED_LOG"],
+    ["NOMO_TEST_ARGV_LOGS"],
   );
 });
 

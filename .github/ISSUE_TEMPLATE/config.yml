@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Dawe583/nomo/security/advisories/new
+    about: Report vulnerabilities privately through GitHub Security Advisories. Do not disclose them in public issues.
+  - name: NOMO documentation
+    url: https://github.com/Dawe583/nomo/blob/main/docs/HANDBOOK.md
+    about: Read the operator handbook for installation, connecting MCP servers, policies and troubleshooting.
+  - name: Contributing to NOMO
+    url: https://github.com/Dawe583/nomo/blob/main/CONTRIBUTING.md
+    about: Read the contribution rules, including DCO sign-off and requirements for registry data and connectors.

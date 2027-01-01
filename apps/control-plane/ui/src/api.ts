@@ -3,6 +3,10 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** The parsed response body, when the server sent one. Callers that need
+     *  a stable machine-readable field (`error`, `sourceWritten`) read it here
+     *  rather than matching a human sentence. */
+    public body?: unknown,
   ) {
     super(message);
   }
@@ -25,6 +29,7 @@ export async function api(
     throw new ApiError(
       response.status,
       value.message ?? value.error ?? `HTTP ${response.status}`,
+      value,
     );
   if (value === null || typeof value !== "object")
     throw new Error("Invalid API response");

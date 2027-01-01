@@ -17,7 +17,17 @@ import { isolatedWorkbench } from "./test-fixture.ts";
 import { PUTER_URL } from "./provider-defaults.ts";
 import { BLOCKED_PROVIDER_APIS_BY_PROVIDER, IMPLEMENTED_PROVIDER_TRANSPORTS, PROVIDER_API_BLOCKERS } from "./provider-adapters/types.ts";
 import type { ProviderAdapterConfig } from "./provider-adapters/types.ts";
-import { assertProviderDescriptorInManifest, CONFIGURABLE_PROVIDER_DESCRIPTORS, PROVIDER_API_ROSTER, PROVIDER_MODEL_MANIFEST, PROVIDER_MODEL_PROVIDER_ROSTER, PROVIDER_SOURCE_BASELINE, PROVIDER_SOURCE_ROSTER } from "./provider-catalog.ts";
+import {
+  assertProviderDescriptorInManifest,
+  CONFIGURABLE_PROVIDER_DESCRIPTORS,
+  PROVIDER_API_ROSTER,
+  PROVIDER_MODEL_MANIFEST,
+  PROVIDER_MODEL_PROVIDER_ROSTER,
+  PROVIDER_SOURCE_BASELINE,
+  PROVIDER_SOURCE_ROSTER,
+  providerImportRoute,
+} from "./provider-catalog.ts";
+import { isRetiredModelId } from "./retired-models.ts";
 
 test("exposes Bedrock only through the manifest-declared AWS credential chain", () => {
   const descriptor = CONFIGURABLE_PROVIDER_DESCRIPTORS.find(
@@ -47,6 +57,10 @@ test("every pinned OMP Ollama Cloud model has an API-key descriptor", () => {
   const models = provider.models.filter(
     (model) => model.kind === "chat" && model.transport === "ollama-chat",
   );
+  const retiredModels = models.filter((model) => isRetiredModelId(model.id));
+  const configurableModels = models.filter(
+    (model) => !isRetiredModelId(model.id),
+  );
   const descriptors = CONFIGURABLE_PROVIDER_DESCRIPTORS.filter(
     (item) =>
       item.providerId === "ollama-cloud" &&
@@ -54,13 +68,16 @@ test("every pinned OMP Ollama Cloud model has an API-key descriptor", () => {
   );
 
   assert.equal(models.length, 51);
+  assert.equal(retiredModels.length, 7);
+  assert.ok(retiredModels.every((model) => /glm/i.test(model.id)));
+  assert.equal(configurableModels.length, 44);
   assert.equal(descriptors.length, 1);
   assert.equal(descriptors[0]?.endpoint, "https://ollama.com");
   assert.equal(descriptors[0]?.authKind, "api-key");
   assert.equal(descriptors[0]?.model, provider.defaultModel);
   assert.deepEqual(
     [...(descriptors[0]?.models ?? [])].sort(),
-    models.map((model) => model.id).sort(),
+    configurableModels.map((model) => model.id).sort(),
   );
 });
 
@@ -105,15 +122,22 @@ test("every pinned OMP Bedrock model has a host-chain descriptor", () => {
     (model) =>
       model.kind === "chat" && model.transport === "bedrock-converse-stream",
   );
+  const retiredModels = models.filter((model) => isRetiredModelId(model.id));
+  const configurableModels = models.filter(
+    (model) => !isRetiredModelId(model.id),
+  );
 
   assert.equal(models.length, 209);
+  assert.equal(retiredModels.length, 3);
+  assert.ok(retiredModels.every((model) => /glm/i.test(model.id)));
+  assert.equal(configurableModels.length, 206);
   const descriptors = CONFIGURABLE_PROVIDER_DESCRIPTORS.filter(
     (item) =>
       item.providerId === "amazon-bedrock" &&
       item.transport === "bedrock-converse-stream" &&
       item.authKind === "aws-credential-chain",
   );
-  const missing = models.filter(
+  const missing = configurableModels.filter(
     (model) =>
       !descriptors.some(
         (descriptor) =>
@@ -190,6 +214,10 @@ test("Cloudflare AI Gateway exposes only manifest-backed endpoint routes", () =>
   const models = providers.flatMap((provider) =>
     provider.models.filter((model) => model.kind === "chat"),
   );
+  const retiredModels = models.filter((model) => isRetiredModelId(model.id));
+  const configurableModels = models.filter(
+    (model) => !isRetiredModelId(model.id),
+  );
   const descriptors = CONFIGURABLE_PROVIDER_DESCRIPTORS.filter(
     (item) => item.providerId === "cloudflare-ai-gateway",
   );
@@ -212,7 +240,7 @@ test("Cloudflare AI Gateway exposes only manifest-backed endpoint routes", () =>
     assert.deepEqual(
       [...descriptor.models].sort(),
       [...new Set(
-        models
+        configurableModels
           .filter((model) => model.transport === descriptor.transport)
           .map((model) => model.id),
       )].sort(),
@@ -242,6 +270,9 @@ test("Cloudflare AI Gateway exposes only manifest-backed endpoint routes", () =>
     }
   }
   assert.ok(models.length > 0);
+  assert.equal(retiredModels.length, 4);
+  assert.ok(retiredModels.every((model) => /glm/i.test(model.id)));
+  assert.equal(configurableModels.length, models.length - retiredModels.length);
   assert.throws(
     () =>
       assertProviderDescriptorInManifest({
@@ -325,6 +356,7 @@ test("every implemented chat model is either described or explicitly blocked", a
       .map((api) => api.apiId),
   );
   const modelRows = new Set<string>();
+  const omittedRetired = new Set<string>();
   const missing: string[] = [];
   for (const provider of PROVIDER_MODEL_MANIFEST.providers) {
     if (provider.status !== "in-scope") continue;
@@ -336,6 +368,7 @@ test("every implemented chat model is either described or explicitly blocked", a
         model.transport,
         model.id,
       ]);
+      const retired = isRetiredModelId(model.id);
       modelRows.add(key);
       const vertexDynamic =
         model.transport === "google-vertex" &&
@@ -386,8 +419,13 @@ test("every implemented chat model is either described or explicitly blocked", a
           blocker.transportId === model.transport &&
           blocker.modelIds.includes(model.id),
       ).length;
-      if (descriptorMatches + blockerMatches !== 1)
+      if (retired) {
+        omittedRetired.add(key);
+        if (descriptorMatches !== 0 || blockerMatches !== 0)
+          missing.push(`${provider.source}:${provider.providerId}/${model.id}`);
+      } else if (descriptorMatches + blockerMatches !== 1) {
         missing.push(`${provider.source}:${provider.providerId}/${model.id}`);
+      }
     }
   }
   const blockedRows = unavailable.flatMap((blocker) =>
@@ -401,9 +439,21 @@ test("every implemented chat model is either described or explicitly blocked", a
     ),
   );
   assert.equal(unavailable.length, 4);
-  assert.equal(blockedRows.length, 32);
+  assert.equal(blockedRows.length, 31);
   assert.equal(new Set(blockedRows).size, blockedRows.length);
   assert.ok(blockedRows.every((row) => modelRows.has(row)));
+  assert.equal(omittedRetired.size, 380);
+  assert.ok(
+    [...omittedRetired].every((row) => {
+      const [, , , modelId] = JSON.parse(row) as string[];
+      return modelId !== undefined && isRetiredModelId(modelId);
+    }),
+  );
+  assert.ok(
+    unavailable.every((blocker) =>
+      blocker.modelIds.every((modelId) => !isRetiredModelId(modelId)),
+    ),
+  );
   assert.ok(
     unavailable.every(
       (blocker) =>
@@ -757,6 +807,87 @@ test("provider state explicitly blocks local tiny models without probing", async
   assert.match(unavailable[0].reason, /dependency-free.*ONNX\/MLX worker.*downloaded model weights/i);
   assert.match(unavailable[0].evidence, /local-models\.md/);
   assert.equal(requests, 0);
+});
+
+test("no configurable descriptor exposes a retired or GLM model", () => {
+  for (const descriptor of CONFIGURABLE_PROVIDER_DESCRIPTORS) {
+    assert.equal(
+      isRetiredModelId(descriptor.model),
+      false,
+      `${descriptor.providerId}/${descriptor.transport} default model is retired`,
+    );
+    assert.ok(descriptor.models.length > 0);
+    assert.ok(descriptor.models.includes(descriptor.model));
+    for (const modelId of descriptor.models) {
+      assert.equal(
+        isRetiredModelId(modelId),
+        false,
+        `${descriptor.providerId}/${descriptor.transport} exposes ${modelId}`,
+      );
+    }
+  }
+});
+
+test("retired-only providers have no descriptors and a coherent import state", () => {
+  for (const providerId of ["zai", "zhipu-coding-plan"]) {
+    assert.equal(
+      CONFIGURABLE_PROVIDER_DESCRIPTORS.some(
+        (descriptor) => descriptor.providerId === providerId,
+      ),
+      false,
+      providerId,
+    );
+    assert.deepEqual(providerImportRoute(providerId), {
+      status: "unsupported",
+      reason: "no-configurable-models",
+    });
+  }
+});
+
+test("mixed providers keep non-retired models and default selection", () => {
+  for (const providerId of [
+    "cerebras",
+    "firepass",
+    "synthetic",
+    "wafer-serverless",
+  ]) {
+    const descriptors = CONFIGURABLE_PROVIDER_DESCRIPTORS.filter(
+      (descriptor) => descriptor.providerId === providerId,
+    );
+    assert.ok(descriptors.length > 0, providerId);
+    for (const descriptor of descriptors) {
+      assert.equal(isRetiredModelId(descriptor.model), false, providerId);
+      assert.ok(
+        descriptor.models.some((modelId) => !isRetiredModelId(modelId)),
+        providerId,
+      );
+    }
+  }
+  const firepassRoute = providerImportRoute("firepass");
+  assert.equal(firepassRoute.status, "api-key");
+  assert.equal(isRetiredModelId(firepassRoute.descriptor.model), false);
+  assert.deepEqual(firepassRoute.descriptor.models, ["kimi-k3-fast"]);
+});
+
+test("manifest validation refuses retired and GLM model ids", () => {
+  for (const model of [
+    "muse-spark-1.3-contributor-free",
+    "glm-5.3",
+    "z-ai/glm-5.3-free",
+  ]) {
+    assert.throws(
+      () =>
+        assertProviderDescriptorInManifest({
+          providerId: "opencode-zen",
+          transport: "openai-completions",
+          baseUrl: "https://opencode.ai/zen/v1",
+          model,
+          auth: { kind: "api-key", apiKey: "fixture-only" },
+        }),
+      /Retired or GLM/i,
+      model,
+    );
+  }
 });
 
 test("every pinned provider is classified with source-backed model and auth metadata", () => {

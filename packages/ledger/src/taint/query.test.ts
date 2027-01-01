@@ -44,6 +44,12 @@ describe("taint query", () => {
     assert.deepEqual(result.nodes.map((item) => item.seq), [1, 2, 3]);
     assert.deepEqual(result.edges.map((item) => item.via), ["postgres:orders:42", "result-2"]);
   });
+
+  test("an unknown start digest is unknown evidence, never zero impact", () => {
+    assert.throws(() => neighbors(graph, "missing", 1), /does not contain/);
+    assert.throws(() => blastRadiusFromTaint(graph, "missing"), /does not contain/);
+    assert.throws(() => pathToRoot(graph, "missing"), /does not contain/);
+  });
 });
 
 function node(seq: number, digest: string, tool: string, decision: string): TaintNode {

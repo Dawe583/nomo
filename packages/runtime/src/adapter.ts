@@ -57,7 +57,34 @@ export async function runLegacyBoundCall(
   args: Readonly<Record<string, unknown>>,
   dispatch: LegacyDispatch,
 ): Promise<LegacyBoundResult> {
-  const outcome = await dispatch(binding, args);
+  const canonicalArgs = canonicalJson(args);
+  const argsDigest = await sha256Hex(canonicalArgs);
+  if (capture.tool !== binding.tool)
+    throw new Error("Legacy capture does not match the bound tool.");
+  if (capture.argsDigest !== argsDigest)
+    throw new Error("Legacy capture does not match the call arguments.");
+  if (!Number.isFinite(Date.parse(capture.at)))
+    throw new Error("Legacy capture time is invalid.");
+  const captureDigest = await sha256Hex(canonicalJson(capture));
+  const outcome = JSON.parse(
+    canonicalJson(
+      await dispatch(
+        { ...binding },
+        JSON.parse(canonicalArgs) as Readonly<Record<string, unknown>>,
+      ),
+    ),
+  ) as LegacyOutcomeRecord;
+  if (!["allow", "applied", "deny", "unknown"].includes(outcome.status))
+    throw new Error("Legacy outcome status is invalid.");
+  if (
+    outcome.tool !== capture.tool ||
+    outcome.workspace !== capture.workspace ||
+    outcome.argsDigest !== capture.argsDigest ||
+    outcome.captureDigest !== captureDigest
+  )
+    throw new Error("Legacy outcome does not complete its capture.");
+  if (!Number.isFinite(Date.parse(outcome.at)))
+    throw new Error("Legacy outcome time is invalid.");
   const digest = await legacyOutcomeDigest(outcome);
   return { outcome, digest };
 }

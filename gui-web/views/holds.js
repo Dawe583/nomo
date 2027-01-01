@@ -1,6 +1,9 @@
 window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.holds = function (root) {
   var F = window.NOMO_FIXTURES;
+  var H = window.NOMO_HTML;
+  var esc = H.esc;
+  var tone = H.toneClass;
   var wrap = document.createElement("div");
   wrap.className = "section";
 
@@ -24,7 +27,10 @@ window.NOMO_VIEWS.holds = function (root) {
       if (!h || h._base == null) return;
       var sec = Math.floor((now - h._base) / 1000);
       el.textContent = fmtAge(sec) + " / SLA " + fmtAge(h.slaSec || 120);
-      var meter = wrap.querySelector("[data-sla='" + h.id + "']");
+      var meter = null;
+      wrap.querySelectorAll("[data-sla]").forEach(function (el) {
+        if (el.getAttribute("data-sla") === h.id) meter = el;
+      });
       if (meter) {
         var pct = Math.min(100, Math.round(sec / (h.slaSec || 120) * 100));
         meter.style.width = pct + "%";
@@ -48,16 +54,16 @@ window.NOMO_VIEWS.holds = function (root) {
     if (h._base == null) h._base = Date.now() - ((h.ageSec || 0) * 1000);
     var style = "margin-bottom:16px";
     if (selected) style += ";outline:2px solid var(--accent);outline-offset:2px";
-    var notify = (h.notify || ["cli"]).map(function (n) { return "<span class='key-badge'>" + n + "</span>"; }).join(" ");
-    return "<div class='card hold-card' style='" + style + "'><b>" + h.id + "</b> " +
-      "<span class='mono'>" + h.tool + " " + h.target + "</span> " +
-      "<span class='badge-" + h.cls.toLowerCase() + "'>" + h.cls + "</span>" +
-      "<p>" + h.reason + " Requested " + h.requested + ", blast radius " + h.blast + ".</p>" +
-      "<p class='muted small'>plan: " + (h.plan || "none") + "</p>" +
-      "<p class='muted small'>waiting <span class='mono' data-age='" + h.id + "'></span> " + notify + "</p>" +
-      "<div class='meter'><span data-sla='" + h.id + "' style='width:0%'></span></div>" +
-      "<div class='cta-row'><button class='btn-primary btn-small' data-a='approve' data-id='" + h.id + "'>Approve</button>" +
-      "<button class='btn-ghost btn-small' data-a='refuse' data-id='" + h.id + "'>Refuse</button></div></div>";
+    var notify = (h.notify || ["cli"]).map(function (n) { return "<span class='key-badge'>" + esc(n) + "</span>"; }).join(" ");
+    return "<div class='card hold-card' style='" + style + "'><b>" + esc(h.id) + "</b> " +
+      "<span class='mono'>" + esc(h.tool) + " " + esc(h.target) + "</span> " +
+      "<span class='badge-" + tone(h.cls) + "'>" + esc(h.cls) + "</span>" +
+      "<p>" + esc(h.reason) + " Requested " + esc(h.requested) + ", blast radius " + esc(h.blast) + ".</p>" +
+      "<p class='muted small'>plan: " + esc(h.plan || "none") + "</p>" +
+      "<p class='muted small'>waiting <span class='mono' data-age='" + esc(h.id) + "'></span> " + notify + "</p>" +
+      "<div class='meter'><span data-sla='" + esc(h.id) + "' style='width:0%'></span></div>" +
+      "<div class='cta-row'><button class='btn-primary btn-small' data-a='approve' data-id='" + esc(h.id) + "'>Approve</button>" +
+      "<button class='btn-ghost btn-small' data-a='refuse' data-id='" + esc(h.id) + "'>Refuse</button></div></div>";
   }
 
   function decide(id, action) {
@@ -105,7 +111,7 @@ window.NOMO_VIEWS.holds = function (root) {
 
     if (decided.length > 0) {
       html += "<h3>Decided</h3>" + decided.map(function (h) {
-        return "<div class='card' style='margin-bottom:12px'><span class='mono'>" + h.id + "</span> " + h.status + "</div>";
+        return "<div class='card' style='margin-bottom:12px'><span class='mono'>" + esc(h.id) + "</span> " + esc(h.status) + "</div>";
       }).join("");
     }
     wrap.innerHTML = html;

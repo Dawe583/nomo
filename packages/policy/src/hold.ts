@@ -31,6 +31,22 @@ export type HeldCall = {
   readonly heldAt: number;
   readonly expiresAt: number;
   readonly notify: readonly string[];
+  /**
+   * The digest of the policy content that produced this hold, when the host
+   * that parked the call knows it. The approval broker persists it so the
+   * approval binds one policy. A host with a live policy source can refuse a
+   * call whose policy changed while a human was deciding; a host that pins its
+   * policy for the process lifetime rechecks the pinned digest. Absent means
+   * unknown, never a fabricated digest.
+   */
+  readonly policyDigest?: string;
+  /**
+   * The canonical digest of `args`, when the host that parked the call knows
+   * it. The approval broker persists it so the approval binds the exact
+   * operation, and the dispatch recheck refuses a released call whose
+   * arguments no longer match what a human approved.
+   */
+  readonly argsDigest?: string;
 };
 
 export type Release =

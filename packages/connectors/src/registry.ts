@@ -285,8 +285,10 @@ async function readS3Capture(store: SnapshotStore, reference: SnapshotReference)
   if (value?.version !== "void.s3.capture.v1" || value.call?.connector !== "s3" ||
     typeof value.call?.tool !== "string" || typeof value.input?.stepId !== "string" ||
     typeof value.input?.call?.bucket !== "string" || typeof value.input?.call?.key !== "string" ||
-    typeof value.input?.reference?.digest !== "string" || !Array.isArray(value.facts))
-    throw new Error(`invalid persisted S3 capture at ${reference.digest}: not a void.s3.capture.v1 envelope with a string tool, stepId, bucket, key, reference digest and a facts array`);
+    typeof value.input?.reference?.digest !== "string" || !Array.isArray(value.facts) ||
+    (value.input?.capturedEtag !== undefined && typeof value.input.capturedEtag !== "string") ||
+    (value.input?.call?.versionId !== undefined && typeof value.input.call.versionId !== "string"))
+    throw new Error(`invalid persisted S3 capture at ${reference.digest}: not a void.s3.capture.v1 envelope with a string tool, stepId, bucket, key, reference digest, optional string capturedEtag and versionId, and a facts array`);
   return { call: value.call, input: value.input, facts: value.facts };
 }
 
@@ -296,7 +298,11 @@ async function readPostgresCapture(store: SnapshotStore, reference: SnapshotRefe
   if (!image || !Array.isArray(image.rows) || !["update", "delete"].includes(image.statement?.type))
     throw new Error(`invalid persisted Postgres capture at ${reference.digest}: not a void.postgres.capture.v1 image with rows and an update or delete statement`);
   const call: ConnectorCall = {
-    tool: image.statement.sql.startsWith("delete") ? "postgres.row.delete" : "postgres.row.update",
+    // The tool name comes from the parsed statement kind, never from sniffing
+    // the raw SQL text: startsWith("delete") is case-sensitive and misses
+    // leading whitespace, so a shouted DELETE would be mislabeled an update in
+    // replayed evidence.
+    tool: image.statement.type === "delete" ? "postgres.row.delete" : "postgres.row.update",
     connector: "postgres",
     arguments: { sql: image.statement.sql },
     workspace: undefined,

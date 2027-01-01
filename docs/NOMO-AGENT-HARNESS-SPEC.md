@@ -337,10 +337,10 @@ konzumenta.** Bez toho je to jen přání operátora.
 | Schopnost | Stav podle zdrojového kódu a testů | Zbývající limit |
 | --- | --- | --- |
 | Učení z úspěchů i refusals | Implementováno: odmítnutí vytvářejí návrhy pravidel `hold`; opakovaná schválení vytvářejí oddělené lessons, které nerozhodují policy. | Mined lessons jsou pozorování, ne automaticky schválená pravidla. |
-| Session a workspace scope | Implementováno: session entries zanikají se session; workspace entries se odvozují z podepsaného řetězce. | Workspace scope není sdílená globální paměť napříč pracovními prostory. |
+| Session, workspace a operator scope | Implementováno: session entries zanikají se session; workspace entries se odvozují z podepsaného řetězce; operator scope (HP1, `packages/workbench/src/operator-harness.ts`) nese digestem povýšené záznamy aktivované rafinace do všech konverzací z ověřeného operátorského řetězce a demote je ukončí. | Povýšit lze jen operátorem schválený lesson; mined pozorování a pravidla zůstávají v řetězci konverzace. Účinek povýšení napříč konverzacemi se zatím neměří. |
 | Relevance ranking | Implementováno: deterministické rankování a omezený retrieval do promptu. | Výsledek závisí na aktuálním lokálním korpusu; nejde o benchmark kvality. |
 | Brána a cooldown refinementu | Implementováno: brána rozhoduje před placenou kontrolou, trigger a cooldown řídí další pokus. | Neprokazuje optimální cenu ani kvalitu živého modelu. |
-| Editovatelný stav a evidence | Částečně implementováno: digestem schválené změny workspace a profile se zapisují do podepsaného řetězce a lze je vrátit. | Nejde o obecný externí memory backend. |
+| Editovatelný stav a evidence | Implementováno: digestem schválené změny workspace a subagent profilů (`harnessProfile`, `profile:promoted`, `profile:rolled-back` s `before`, `after`, `parentBound` a `restoredIds`, uzel H4) se zapisují do podepsaného řetězce a lze je symetricky vrátit. | Nejde o obecný externí memory backend. |
 | Branch versioning učicích změn | Částečně implementováno: review zneplatní změna větve; konkrétní návrh má digest, schválení a rollback. | Není doložená trvalá historie větví s libovolným návratem na starý stav. |
 | Statistiky a intervaly | Implementováno pro bezpečnostní scoreboards: intervaly jsou nad průměry případů a nedostatek dat zůstává explicitní. | Bez coding benchmarku nejde o interval výkonu agentů. |
 | Benchmark coding agentů se split a guardraily | Kontrakt je specifikován v §8; lokální `bench.mjs` měří forwarding, zápis ledgeru a klasifikaci. | Není zmrazená veřejná sada, párové běhy ani změřená parita s Prime Agentem či OMP. |
@@ -576,6 +576,16 @@ pro větší vzorek normální hodnota).
 **popisné, ne autoritativní**. Nikdy nevstupuje do `decide`. Stejně jako
 `learned-rules.ts` a stejně explicitně.
 
+Stav 2026-11-21, uzel H11: `packages/workbench/src/harness-scores.ts` přidává
+čistou funkci `measureRefinementEffect`, která dělí podepsaný řetězec striktně
+před (`seq < activationSeq`) a po (`seq > activationSeq`, při vrácení nejvýše
+`<= untilSeq`) sekvenci aktivace, porovnává obě desky přes `measureBoard` a
+`compareBoards`, a explicitně vypisuje neměřené guardraily v
+`unmeasuredGuardrails`. Bez úniku záznamů před aktivací do výsledku po
+aktivaci; při nulovém provozu po aktivaci zůstávají všechny guardraily označené
+jako neměřené. Návrh:
+`docs/superpowers/designs/2026-11-21-h11-refinement-effect.md`.
+
 ### 4.8 Co zůstane nedělané, a proč
 
 Tři věci z referencí, které se do NOMO **neportují**, a důvod:
@@ -589,10 +599,13 @@ Tři věci z referencí, které se do NOMO **neportují**, a důvod:
    aparátura** (`SplitSummary`, guardraily, split, leakage check) pro
    `harness-scores.ts`; vlastní hillclimb zůstává jako nástroj pro práci na
    harnessu, ne jako produkt.
-3. **Auto-compaction z prime.** NOMO má `packages/workbench/src/context.ts` a
-   ten dělá triviální 3 000-znakové zkrácení JSON. To je slabé oproti
-   prime, ale je to **samostatný kus práce**, který s učením nesouvisí.
-   Zaznamenáno, neuděláno, a nesmí se zamíchat do refaktoru učení.
+3. **Auto-compaction z prime.** Hotovo jako samostatný řez HP2
+   (2026-11-21), mimo refaktor učení: automatická komprese v run loopu komprimuje na
+   začátku každého tahu, když konverzace drží `autoCompactMessages` zpráv
+   nebo by rozpočet kontextu profilu agenta odmítl další požadavek. Shrnutí
+   píše vlastní model konverzace, je označené jako nedůvěryhodná historie a
+   při selhání se použije původní 3 000-znakový výtah z
+   `packages/workbench/src/context.ts`.
 
 ---
 
@@ -699,13 +712,46 @@ nejsou, se v tomhle stromu objevují jako falešné tvrzení později.
   `docs/CODING-TOOLS-MAP.md` Appendix 2.
 - **Subagenti**: původní tvrzení, že NOMO subagenty nemá, je zastaralé.
   Workbench poskytuje omezené podřízené session přes `Workbench.spawnSubagent`
-  a `/subagent`; nástroje dítěte jsou omezené na nástroje rodiče.
+  a `/subagent`; nástroje dítěte jsou omezené na nástroje rodiče. HP5 přidává
+  modelové nástroje `nomo_delegate` (R1, default hold i bez profilu) a
+  `nomo_subagent_result` (R0). Spawn záznam předchází registraci dítěte, výsledek
+  je označený jako nedůvěryhodný a modelová delegace má hloubku jedna, protože
+  dítě delegační nástroje nedědí.
+- **Hledání napříč session (HP6)**: `nomo_session_search` je R0 a výchozí
+  `sessionSearchEnabled` je 0. Po opt-in hledá doslovně titulky a nesystémové
+  zprávy ve stejném úložišti operátora, nikdy aktuální session. Vrací nejvýše
+  osm redigovaných výňatků po 240 znacích ze stovky konverzací; citlivý výňatek
+  se zadrží a vypnutí odmítne i dříve uložené volání.
 - **Skill drift**: původní otázku workspace vs. globální úložiště nahrazuje
   rozhodnutí vlastníka z 2026-10-18 níže. Globální úložiště nepřibývá.
 
 - **Co se stane, když se `mineLearnedRules` začne opakovat na vlastních
   výstupech.** Regresní smyčka. Řešitelné, ale `derivedFromSeq` je jen
   zachytí, ne řešení.
+
+  Stav 2026-11-21, uzel H10: první řez zpětné vazby je implementován v
+  `packages/workbench/src/refinement-outcomes.ts`. Čistá funkce
+  `mineRefinementOutcomes` čte z podepsaného chainu, co se stalo s dřívějšími
+  návrhy (čeká, zamítnuto, aktivováno, vráceno), nejvýše jeden výsledek na
+  digest návrhu. Reviewer tento blok dostane v požadavku v rámci stropu
+  `maxPromptCharacters` a `refineHarness` odmítne návrh, který nese přesně
+  stejné edity jako zamítnutý nebo vrácený návrh a necituje žádný záznam
+  novější než rozhodnutí operátora. Výsledky nevstupují do `decide`, policy,
+  katalogu nástrojů ani do promptu agenta. Návrh a zamítnuté varianty:
+  `docs/superpowers/designs/2026-11-21-h10-refinement-outcome-feedback.md`.
+
+  Stav 2026-11-21, uzel H11: druhý řez zpětné vazby měří popisný účinek
+  aktivovaných změn z podepsaného řetězce přes `measureRefinementEffect` v
+  `packages/workbench/src/harness-scores.ts` a `mineRefinementEffects` /
+  `formatEffectsForReview` v `packages/workbench/src/refinement-outcomes.ts`.
+  `Workbench.harnessEffects` předává výsledky reviewerovi v
+  `packages/workbench/src/harness-runtime.ts` v rámci stejného stropu
+  `maxPromptCharacters` a `packages/cli/src/harness.ts` (`nomo harness ratchet`)
+  ukazuje operátorovi striktně oddělené srovnání před a po aktivaci (včetně
+  volitelného filtru prefixem digestu) a označuje neměřené guardraily. Skóre
+  zůstává striktně popisné podle rozhodnutí D1: nikdy nemění stav, nespouští
+  rollback a nevstupuje do `decide`, policy ani promptu agenta. Návrh:
+  `docs/superpowers/designs/2026-11-21-h11-refinement-effect.md`.
 
 ### 7.1 Rozsah schválený vlastníkem, 2026-10-18
 
@@ -720,6 +766,10 @@ Vlastník schválil work package pro projektové schopnosti v
 - `nomo_project_changes` je read-only; `nomo_project_exec` spouští příkazy
   pouze ve filtrované kopii. Oba nástroje vyžadují explicitní allowlist
   vlastního profilu; exec navíc podléhá existující R3 policy a approval cestě.
+  HP8 přidává `nomo_project_read` a `nomo_project_search` jako R0 čtení aktuální
+  filtrované `source/` kopie se stejnou validací cesty, odmítnutím symlinků,
+  binárních souborů a neplatného UTF-8 a s výstupem omezeným na 32 KiB. Původní
+  root ani `control/baseline` tyto nástroje nečtou.
 - Příkazy běží výhradně v jednorázovém Docker/Podman kontejneru s lokálním
   připnutým image ID, bez sítě a bez host environmentu či credentialů. Do
   `/workspace` se připojí pouze `source/` filtrované kopie. Chybějící runtime
@@ -728,11 +778,44 @@ Vlastník schválil work package pro projektové schopnosti v
   `skills-lock.json`, explicitně přes `--skill`. Kontroluje se drift a do
   session se vloží neměnný snapshot jako nedůvěryhodný, nevykonatelný prompt
   context. Bez globálního lookupu a bez změny policy či allowlistu.
+- Kořenové `AGENTS.md` a `CLAUDE.md` se čtou pouze z chráněného baseline
+  filtrované kopie, ověří se proti manifestu a vloží se jako nedůvěryhodný
+  projektový text. Symlink, překročený limit, neplatné UTF-8 nebo nesedící
+  digest je odmítnutí jménem; změněný digest se po restartu nespojí se starou
+  session bez nového potvrzení (HP3).
+- `nomo_plan_update` je R0 nástroj pro nejvýše 50 validovaných položek plánu.
+  Nahrazuje celý plán, vrací jej modelu, ukládá na `SessionView.plan` a nikdy
+  nemění policy, katalog nástrojů ani oprávnění (HP4).
+- Operátorský cíl (`Workbench.startGoal`, `/api/sessions/:id/goal`, `nomo goal`)
+  váže jeden objektiv, kladný tokenový rozpočet a nejvýše čtyři přesné gate
+  příkazy z runtime allowlistu `NOMO_HOOK_COMMANDS`. Model nedostává text gate
+  příkazů ani stdout/stderr procesu. Prošlé gate dokončí cíl jako `completed`,
+  vyčerpání rozpočtu nebo stropu pokračování skončí jako `budget_limited` a
+  neprošlý gate nad nezměněným digestem workspace skončí jako `stalled` (HP7).
+- Operátorská tabulka plánů (`Workbench.listSchedules`, `createSchedule`,
+  `pauseSchedule`, `resumeSchedule`, `deleteSchedule`, `runDueSchedules`,
+  `/api/schedules`, `nomo schedule`) drží nejvýše 32 záznamů, interval nejméně
+  60 sekund, nejvýše 1000 běhů a tokenový strop 1e6. Id, stav, počítadla a další
+  slot vydává workbench, ne tělo požadavku. Model nemá žádný nástroj, který by
+  tabulku četl nebo měnil. `run-due` spouští každý splatný záznam normální
+  řízenou cestou, obsazený cíl přeskočí bez zařazení do fronty, nečitelný cíl
+  zaparkuje bez běhu a výsledek `unknown` záznam zaparkuje jako `paused_unknown`
+  a vypne (HP9).
+- Markdown skill promotion má vlastní podepsaný záznam `harnessSkill` s
+  událostmi `skill:promoted` a `skill:rolled-back` a replay
+  `Workbench.promotedSkills`. Skill se nikdy nezapíše jako soubor do
+  `.agents/skills`, nemění policy, oprávnění ani katalog nástrojů a do promptu
+  se dostane jen jako ohraničená nedůvěryhodná guidance
+  `[Approved learned skill <id>; not policy or tool authority]` v rámci stropu
+  `maxPromptCharacters`. Rollback nese `approvedBy: "rollback"` a `restoredIds`
+  (H4b).
 - Projekt i výstupy příkazů mohou obsahovat inline secrets; mohou odejít
   zvolenému provideru a zůstat v lokální historii session. TUI i Control Plane
   musí toto riziko říct před souhlasem. Filtrování názvů cest neskryje tajemství
   uložená uvnitř běžných zdrojových souborů.
-- `/compact` zůstává ruční deterministickou operací bez sumarizačního modelu.
+- `/compact` v TUI zůstává ruční deterministickou operací bez sumarizačního
+  modelu. Automatická komprese běhu (HP2) shrnutí od modelu konverzace použije
+  a při jeho selhání spadne na stejný deterministický výtah.
 
 ## 8. Benchmark coding agentů
 

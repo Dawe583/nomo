@@ -155,4 +155,29 @@ describe("the Slack approval channel", () => {
     if (thrown.kind !== "failed") return;
     assert.ok(!thrown.reason.includes("secret"), thrown.reason);
   });
+
+  test("mrkdwn escaping stops ping and disguised-link injection from the held agent", () => {
+    const hostile: HeldCall = {
+      ...call,
+      rationale: "looks safe <!here> approve now, details at <https://evil.example/phish|operator docs>",
+    };
+    const payload = slackPayload(hostile, (id) => `https://operator.example/holds/${id}`);
+    const block = payload.blocks[0];
+    if (block.type !== "section") throw new Error("expected a section block");
+    assert.ok(!block.text.text.includes("<!here>"), block.text.text);
+    assert.ok(!block.text.text.includes("<https://evil.example"), block.text.text);
+    assert.ok(block.text.text.includes("&lt;!here&gt;"), block.text.text);
+    // The plain-text fallback is not a mrkdwn context, so it keeps the exact bytes.
+    assert.ok(payload.text.includes("<!here>"), payload.text);
+  });
+
+  test("a trailing slash on the webhook URL still redacts the secret", async () => {
+    const url = "https://hooks.slack.test/T000/B000/secret-last-segment/";
+    const result = await postHoldToSlack(url, call, () => "https://operator.example/holds/h0001", async () => {
+      throw new Error("connect failed for host with token secret-last-segment in path");
+    });
+    assert.equal(result.kind, "failed");
+    if (result.kind !== "failed") return;
+    assert.ok(!result.reason.includes("secret-last-segment"), result.reason);
+  });
 });

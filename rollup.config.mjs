@@ -22,6 +22,8 @@
  */
 
 import { stripTypeScriptTypes } from "node:module";
+import { readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 
 /** Packages whose `exports` point at raw TypeScript, which npm cannot resolve. */
 const WORKSPACE_TYPED = {
@@ -62,11 +64,75 @@ const workspaceSource = {
  * would only add a file to the tarball that cannot be more accurate than the
  * stripped source it describes.
  */
-const stripTypes = {
+const stripTypes = (sourceRoot) => ({
   name: "nomo-strip-types",
   transform(code, id) {
     if (!/\.(ts|mts|cts)$/.test(id)) return null;
-    return { code: stripTypeScriptTypes(code, { mode: "strip", sourceUrl: id }), map: null };
+    const relativeId = relative(sourceRoot, id).split(sep).join("/");
+    const sourceUrl = relativeId.startsWith("../")
+      ? `external/${relativeId.split("/").at(-1)}`
+      : relativeId;
+    return {
+      code: stripTypeScriptTypes(code, { mode: "strip", sourceUrl }),
+      map: null,
+    };
+  },
+});
+
+/**
+ * The placeholder `packages/cli/src/package-version.ts` carries, and the token
+ * the version plugin replaces.
+ *
+ * Exported so `scripts/src/bundle-cli.mjs` can refuse to write an artifact that
+ * still contains it. A bundle stamped with nothing is a version nobody bumped.
+ */
+export const BUNDLED_VERSION_PLACEHOLDER = "__NOMO_BUNDLED_VERSION__";
+
+/** The manifest whose `version` is the single source of truth for the stamp. */
+export function readPackageVersion(base) {
+  const path = join(base, "packages/cli/package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  if (typeof manifest.version !== "string" || !manifest.version)
+    throw new Error(`${path} has no version`);
+  return manifest.version;
+}
+
+/**
+ * Rollup plugin: stamp the manifest version over the bundle placeholder.
+ *
+ * The artifact can be written to any `--out` directory, and only the shipped
+ * `packages/cli/dist` has a manifest one level above it. Without the stamp a
+ * bundle elsewhere answered `--version` with ENOENT. The plugin is scoped to the
+ * one module that declares the placeholder, so no other literal is rewritten.
+ */
+const bundleVersion = (version) => ({
+  name: "nomo-bundle-version",
+  transform(code, id) {
+    if (!/(^|\/)packages\/cli\/src\/package-version\.ts$/.test(id)) return null;
+    const stamped = code.replaceAll(
+      `"${BUNDLED_VERSION_PLACEHOLDER}"`,
+      JSON.stringify(version),
+    );
+    // A renamed or removed placeholder would silently ship an unstamped bundle,
+    // so the build stops here instead.
+    if (stamped === code)
+      throw new Error(
+        `packages/cli/src/package-version.ts no longer carries ${BUNDLED_VERSION_PLACEHOLDER}`,
+      );
+    return { code: stamped, map: null };
+  },
+});
+
+/**
+ * A public release must not carry files from the closed directories. The one
+ * the CLI imports is swapped for an open stand-in that reports no sources.
+ */
+const publicRelease = {
+  name: "nomo-public-release",
+  resolveId(source) {
+    if (process.env.NOMO_PUBLIC_RELEASE !== "1") return null;
+    if (!source.endsWith("/apps/control-plane/api/desktop-setup.ts")) return null;
+    return new URL("packages/cli/src/tui/desktop-setup.public.ts", import.meta.url).pathname;
   },
 };
 
@@ -79,7 +145,12 @@ export function bundleOptions({ root, outDir } = {}) {
   return {
     input: new URL("packages/cli/bin/nomo.mjs", import.meta.url).pathname,
     external: isExternal,
-    plugins: [workspaceSource, stripTypes],
+    plugins: [
+      publicRelease,
+      workspaceSource,
+      bundleVersion(readPackageVersion(base)),
+      stripTypes(base),
+    ],
     // A cycle between workspace siblings is a property of the source graph, not
     // a defect in the artifact, and it emits one warning per pair per build.
     onwarn(warning, warn) {

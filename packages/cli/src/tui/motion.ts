@@ -37,6 +37,14 @@ export function motionContext(
   return { frame, enabled, reduced };
 }
 
+/** The workspace motion budget: at most one animation frame per 100 ms. */
+export const MOTION_TICK_MS = 100;
+
+/** The motion frame for elapsed time under the shared 100 ms budget. */
+export function motionFrameAt(elapsedMs: number): number {
+  return Math.floor(elapsedMs / MOTION_TICK_MS);
+}
+
 // Braille spinner: ten frames, one cell each, widely supported and slower
 // than a block spinner so a busy run does not strobe.
 export const SPINNER = [
@@ -186,16 +194,17 @@ export function tabUnderline(
 }
 
 /**
- * A selection marker for list rows. The cursor breathes between two markers
- * rather than appearing and disappearing, because a blinking cursor is hard
- * to track in a fast redraw.
+ * A stable selection marker for list rows. Selection is structural state, not
+ * activity: changing its glyph on every motion frame repaints a stationary
+ * row twice a second and makes an otherwise static panel feel like it is
+ * flickering. Reserve motion for live work indicators.
  */
-export function cursorMarker(selected: boolean, motion: MotionContext): string {
+export function cursorMarker(
+  selected: boolean,
+  _motion: MotionContext,
+): string {
   if (!selected) return "  ";
-  const markers = ["▸", "›"];
-  const index =
-    motion.enabled && !motion.reduced ? motion.frame % markers.length : 0;
-  return `${markers[index] ?? "▸"} `;
+  return "▸ ";
 }
 
 /**
@@ -239,10 +248,7 @@ export function sweepRow(
   );
 }
 
-/**
- * A framed status pill. Used for mode, state and counters. The pill carries a
- * label, so it is legible when the fill colour is not.
- */
+/** A padded status label. Its text stays meaningful without colour. */
 export function pill(
   label: string,
   tone: Tone,
@@ -254,8 +260,7 @@ export function pill(
 ): string {
   const paint = options.paint ?? ((text: string) => text);
   const text = ` ${label} `;
-  if (options.filled) return paint(text, tone, true);
-  return `${paint("▕", tone)}${paint(label, tone)}${paint("▏", tone)}`;
+  return paint(text, tone, options.filled === true);
 }
 
 /**
@@ -265,17 +270,17 @@ export function pill(
 export function completionRing(
   value: number,
   max: number,
-  motion: MotionContext,
+  _motion: MotionContext,
 ): string {
   const safeMax = Math.max(1, max);
   const filled = Math.max(0, Math.min(8, Math.round((value / safeMax) * 8)));
   const frames = ["◯", "◔", "◑", "◕", "●"] as const;
-  if (!motion.enabled || motion.reduced) return frames[0]!;
-  const exact = ["◯", "◔", "◑", "◕", "●"] as const;
   const index = Math.min(
-    exact.length - 1,
-    Math.ceil((filled / 8) * (exact.length - 1)),
+    frames.length - 1,
+    Math.ceil((filled / 8) * (frames.length - 1)),
   );
+  // A frozen frame still reports the measured completion; motion never
+  // substitutes a generic empty ring for a completed or failed result.
   return frames[index] ?? frames[0]!;
 }
 
@@ -302,8 +307,11 @@ export function separator(
  */
 export function indeterminateBar(width: number, motion: MotionContext): string {
   const cells = Math.max(0, width);
-  const head =
-    motion.enabled && !motion.reduced ? motion.frame % (cells + 6) : 0;
+  // A frozen bar must not read as a fraction: a static four-of-twelve fill is
+  // indistinguishable from a determinate 33 %. When motion is off, say
+  // "unknown" in a shape that cannot be mistaken for progress.
+  if (!motion.enabled || motion.reduced) return `?${"·".repeat(Math.max(0, cells - 1))}`;
+  const head = motion.frame % (cells + 6);
   let bar = "";
   for (let column = 0; column < cells; column += 1) {
     const distance = column - head;

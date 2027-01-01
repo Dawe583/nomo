@@ -24,6 +24,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -241,7 +242,7 @@ test("a missing tree refuses, explains the recovery, and runs no CLI", () => {
     assert.notEqual(run.status, 0, "a launcher with no tree must not report success");
     assert.match(run.stderr, /no NOMO install at/);
     assert.match(run.stderr, /install-nomo\.sh/);
-    assert.match(run.stderr, /git clone https:\/\/github\.com\/Dawe583\/void\.git/);
+    assert.match(run.stderr, /git clone https:\/\/github\.com\/Dawe583\/nomo\.git/);
     assert.equal(readLog(box.argvLog), null, "nothing may be exec'd when the tree is gone");
   } finally {
     rmSync(box.home, { recursive: true, force: true });
@@ -510,3 +511,106 @@ test("--help explains the install and an unknown argument is refused", () => {
     rmSync(box.home, { recursive: true, force: true });
   }
 });
+
+test("reinstall asks Cargo to check a Rust source change with an unchanged manifest", () => {
+  const box = sandbox({ fakeNode: true, fakePnpm: true });
+  try {
+    const crate = join(makeTree(box.home), "packages", "tui-rs");
+    const manifest = join(crate, "Cargo.toml");
+    const binary = join(crate, "target", "release", "nomo-tui");
+    const source = join(crate, "src", "main.rs");
+    mkdirSync(join(crate, "target", "release"), { recursive: true });
+    mkdirSync(join(crate, "src"), { recursive: true });
+    writeFileSync(manifest, '[package]\nname = "nomo-tui"\n');
+    writeFileSync(binary, "previous build\n", { mode: 0o755 });
+    writeFileSync(source, "fn main() {}\n");
+    // The existing executable is newer than Cargo.toml, but not main.rs.
+    const start = Math.floor(Date.now() / 1000) - 60;
+    utimesSync(manifest, start, start);
+    utimesSync(binary, start, start + 10);
+    utimesSync(source, start, start + 20);
+    writeFileSync(
+      join(box.bin, "cargo"),
+      '#!/bin/sh\nprintf "%s in %s\\n" "$*" "$PWD" >> "$HOME/cargo.log"\n',
+      { mode: 0o755 },
+    );
+
+    const run = box.sh(installer, []);
+    assert.equal(run.status, 0, outputOf(run));
+    assert.equal(readLog(join(box.home, "cargo.log")), `build --release in ${crate}\n`);
+    assert.equal(readLog(box.pnpmLog), null);
+  } finally {
+    rmSync(box.home, { recursive: true, force: true });
+  }
+});
+
+test("the installer rust build step keeps its documented contract", () => {
+  // The default frontend is the rust client, so the installer's build
+  // step is the difference between a working install and a bare launcher.
+  // Exercising cargo in a test is minutes of compile time, but the
+  // realistic breakage is drift in the step itself: a wrong crate path,
+  // a missing release profile, or the fallback guidance disappearing.
+  // Pinning the contract statically costs nothing and catches exactly
+  // that drift.
+  const script = readFileSync(installer, "utf8");
+  assert.match(
+    script,
+    /packages\/tui-rs.*cargo build --release|cargo build --release/s,
+    "the installer must build the crate in the release profile",
+  );
+  assert.match(
+    script,
+    /cargo build failed; the default rust frontend will be unavailable/,
+    "a failed build must warn rather than break the install",
+  );
+  assert.match(
+    script,
+    /--frontend ts/,
+    "the fallback guidance must name the TypeScript frontend",
+  );
+});
+
+for (const filename of ["install-nomo.sh", "fresh-install.sh"]) {
+  test(`${filename} requires a pnpm command after Corepack setup`, () => {
+    for (const mode of ["missing", "failed", "no-shim", "install-failed", "works"]) {
+      const box = sandbox({ fakeNode: true });
+      try {
+        const installs = mode === "works" || mode === "install-failed";
+        makeTree(box.home, { withModules: !installs });
+        // No host pnpm, Corepack or cargo: even the shim is local to the test.
+        for (const name of ["bash", "git", "dirname", "mkdir", "chmod", "cat"]) {
+          const tool = spawnSync("sh", ["-c", 'command -v "$1"', "sh", name], { encoding: "utf8" });
+          assert.equal(tool.status, 0);
+          symlinkSync(tool.stdout.trim(), join(box.bin, name));
+        }
+        if (mode !== "missing") {
+          const log = 'echo "$*" >> "$NOMO_TEST_PNPM_LOG"';
+          writeFileSync(join(box.home, "shim"), [
+            "#!/bin/sh", log, mode === "works" ? "exit 0" : "exit 19", "",
+          ].join("\n"));
+          writeFileSync(join(box.bin, "corepack"), [
+            "#!/bin/sh", log,
+            ...(installs ? [
+              'cat "$HOME/shim" > "$HOME/bin/pnpm"',
+              'chmod +x "$HOME/bin/pnpm"',
+            ] : []),
+            mode === "failed" ? "exit 17" : "exit 0",
+            "",
+          ].join("\n"), { mode: 0o755 });
+        }
+        const run = box.sh(join(root, "scripts", filename), [], {
+          env: { ...box.env, PATH: box.bin },
+        });
+        assert.equal(run.status, mode === "works" ? 0 : 1, outputOf(run));
+        const calls = installs ? "enable pnpm\ninstall --frozen-lockfile\n" : "enable pnpm\n";
+        assert.equal(readLog(box.pnpmLog), mode === "missing" ? null : calls);
+        assert.equal(existsSync(join(box.home, ".local", "bin", "nomo")),
+          mode === "works" && filename === "install-nomo.sh");
+        assert.equal(readLog(box.argvLog),
+          mode === "works" && filename === "fresh-install.sh" ? "scripts/src/moment.mjs\0" : null);
+      } finally {
+        rmSync(box.home, { recursive: true, force: true });
+      }
+    }
+  });
+}

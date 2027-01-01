@@ -4,8 +4,13 @@ import { Integrations } from "./integrations";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, items, json, type Row } from "./api";
-import { Badge, Dialog, ErrorBox, JsonDetail, useApi, useText } from "./ui";
-import { DESKTOP_DOWNLOADS } from "./desktop-downloads";
+import { Badge, Dialog, ErrorBox, JsonDetail, HarnessPresets, useApi, useText } from "./ui";
+import {
+  NOMO_RELEASES_URL,
+  NOMO_TUI_GUIDE_URL,
+  NOMO_WEB_APP_URL,
+} from "./desktop-downloads";
+import { providerMatrix } from "./provider-matrix.ts";
 import { GALLERY_PATH } from "./gallery-path";
 // NOMO has no default provider and no default model. The panel below reports
 // what is connected and, when nothing is, says that.
@@ -25,7 +30,8 @@ export function Settings({
   const provider = useApi("/api/provider"),
     preferences = useApi("/api/preferences"),
     agents = useApi("/api/agents"),
-    capabilities = useApi("/api/capabilities");
+    capabilities = useApi("/api/capabilities"),
+    harness = useApi("/api/harness-settings");
   const agentPreference = capabilities.data?.mode === "cloud" ? "defaultAgent" : "defaultAgentPreset";
   const [baseUrl, setBaseUrl] = useState(""),
     [kind, setKind] = useState("compatible"),
@@ -44,41 +50,36 @@ export function Settings({
   return (
     <div className="settings">
       <DesktopSetup />
+      <HarnessPresets preset={harness.data?.preset} />
       <WorkspaceControls />
       <section aria-labelledby="install-heading">
         <h2 id="install-heading">{t("Aplikace NOMO", "NOMO apps")}</h2>
-        <h3>macOS</h3>
+        <h3>{t("Desktop pro macOS a Windows", "Desktop for macOS and Windows")}</h3>
         <p>
           {t(
-            "Lokální desktopová beta 4 pro Apple Silicon. macOS 13.5 nebo novější. Obsahuje vlastní NOMO runtime.",
-            "Local desktop beta 4 for Apple Silicon. Requires macOS 13.5 or later. Includes its own NOMO runtime.",
+            "Předpřipravené instalátory zatím nejsou zveřejněné. Stránka vydání na GitHubu ukazuje aktuální stav a dnes na ní žádné instalační soubory nejsou.",
+            "Prebuilt installers are not published yet. The GitHub releases page shows the current status, and it carries no installer assets today.",
           )}
         </p>
-        <a className="button" href={DESKTOP_DOWNLOADS.macos}>
-          {t("Stáhnout pro macOS (.dmg)", "Download for macOS (.dmg)")}
+        <a className="button" href={NOMO_RELEASES_URL}>
+          {t("Zkontrolovat stav vydání", "Check release status")}
         </a>
         <p className="muted">
           {t(
-            "Beta zatím nemá notarizaci Apple. Gatekeeper může instalaci zablokovat. Verze pro Intel zatím není dostupná.",
-            "This beta is not Apple-notarized. Gatekeeper may block installation. An Intel build is not available yet.",
+            "Notarizovaný build pro macOS a podepsaný build pro Windows jsou stále v plánu.",
+            "A notarized macOS build and a signed Windows build are both still to come.",
           )}
         </p>
-        <h3>Windows</h3>
+        <h3>{t("Terminálový pracovní prostor", "Terminal workspace")}</h3>
         <p>
           {t(
-            "Lokální desktopová beta 4 pro Windows 10 nebo 11 na x64. Vyžaduje WebView2 a obsahuje vlastní NOMO runtime.",
-            "Local desktop beta 4 for Windows 10 or 11 on x64. Requires WebView2 and includes its own NOMO runtime.",
+            "Dnes spustíte pracovní prostor ze zdrojového kódu. Potřebujete Node.js 24 nebo novější a pnpm 10.",
+            "Run the workspace from source today. Requires Node.js 24 or later and pnpm 10.",
           )}
         </p>
-        <a className="button" href={DESKTOP_DOWNLOADS.windows}>
-          {t("Stáhnout pro Windows (.exe)", "Download for Windows (.exe)")}
+        <a className="button" href={NOMO_TUI_GUIDE_URL}>
+          {t("Návod k nastavení terminálu", "Terminal setup guide")}
         </a>
-        <p className="muted">
-          {t(
-            "Beta není podepsaná. Windows SmartScreen může zobrazit varování. Klíče pracovního prostoru zůstávají ve Windows Credential Manageru.",
-            "This beta is unsigned. Windows SmartScreen may warn. Workspace keys stay in Windows Credential Manager.",
-          )}
-        </p>
         <h3>iOS / iPadOS</h3>
         <details>
           <summary>
@@ -87,8 +88,8 @@ export function Settings({
           <ol>
             <li>
               {t(
-                "Otevřete void-tui.vercel.app v Safari.",
-                "Open void-tui.vercel.app in Safari.",
+                `Otevřete ${NOMO_WEB_APP_URL} v Safari.`,
+                `Open ${NOMO_WEB_APP_URL} in Safari.`,
               )}
             </li>
             <li>
@@ -403,6 +404,12 @@ function DesktopSetup() {
           "Import switches the active provider. The key stays in encrypted local storage and is sent only to its provider, not to NOMO Cloud. OAuth logins are not transferred.",
         )}
       </p>
+      <p className="muted">
+        {t(
+          "Řádky host-subscription jsou jen v hostu: přihlášení a token zůstávají v nainstalovaném host CLI a NOMO je nikdy neimportuje. Ověřuje se pouze to, zda host umí daného poskytovatele spustit.",
+          "Host-subscription rows are host-only: the login and token stay in the installed host CLI and NOMO never imports them. Only whether the host can run the provider is checked.",
+        )}
+      </p>
       <ErrorBox error={setup.error ?? error} />
       {!setup.data && !setup.error && (
         <p role="status">
@@ -410,28 +417,70 @@ function DesktopSetup() {
         </p>
       )}
       {setup.data && (
-        <ul>
-          {items(setup.data, "sources").map((source) => (
-            <li key={source.id}>
-              {source.name} · {source.source}{" "}
-              {source.available ? (
-                <button
-                  disabled={busy}
-                  onClick={() => void importProvider(source.id)}
-                >
-                  {t("Importovat", "Import")} {source.name} ({source.source})
-                </button>
-              ) : (
-                <span className="muted">
-                  {t(
-                    "Podporovaný API klíč nenalezen",
-                    "No supported API key found",
-                  )}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+        <div
+          className="table-scroll"
+          tabIndex={0}
+          aria-label={t("Matice zdrojů poskytovatelů", "Provider source matrix")}
+        >
+          <table>
+            <thead>
+              <tr>
+                <th>{t("Zdroj", "Source")}</th>
+                <th>{t("Poskytovatel", "Provider")}</th>
+                <th>{t("Přihlášení", "Auth method")}</th>
+                <th>{t("Dostupnost", "Availability")}</th>
+                <th>{t("Akce", "Action")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {providerMatrix(items(setup.data, "sources")).map((row) => (
+                <tr key={row.id}>
+                  <td data-label={t("Zdroj", "Source")}>
+                    <code>{row.id}</code>
+                  </td>
+                  <td data-label={t("Poskytovatel", "Provider")}>
+                    {row.name}
+                    {row.source ? ` · ${row.source}` : ""}
+                  </td>
+                  <td data-label={t("Přihlášení", "Auth method")}>
+                    <code>{row.authMethod}</code>
+                    {row.hostOnly && (
+                      <>
+                        {" "}
+                        <Badge value="unknown">
+                          {t("jen v hostu", "host-only")}
+                        </Badge>
+                      </>
+                    )}
+                  </td>
+                  <td data-label={t("Dostupnost", "Availability")}>
+                    {row.availability}
+                  </td>
+                  <td data-label={t("Akce", "Action")}>
+                    {row.importable ? (
+                      <button
+                        disabled={busy}
+                        aria-label={`${t("Importovat", "Import")} ${row.name} (${row.id})`}
+                        onClick={() => void importProvider(row.id)}
+                      >
+                        {t("Importovat", "Import")}
+                      </button>
+                    ) : (
+                      <span className="muted">
+                        {row.hostOnly
+                          ? t(
+                              "Přihlášení zůstává v host CLI, NOMO ho neimportuje.",
+                              "Login stays in the host CLI. NOMO never imports it.",
+                            )
+                          : t("Nelze importovat", "Not importable")}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <p role="status">
         {done
@@ -476,7 +525,7 @@ function Capabilities() {
                 : t("Lokální počítač", "Local computer")}
             </dd>
             <dt>{t("Současné běhy", "Concurrent runs")}</dt>
-            <dd>{query.data.maxActiveRuns ?? ", "}</dd>
+            <dd>{query.data.maxActiveRuns ?? t("neznámý", "unknown")}</dd>
             <dt>{t("Fronta běhů", "Run queue")}</dt>
             <dd>
               {query.data.backgroundQueue
@@ -485,7 +534,7 @@ function Capabilities() {
             </dd>
             <dt>{t("Velikost zprávy", "Message size")}</dt>
             <dd>
-              {query.data.maxPromptCharacters ?? ", "} {t("znaků", "characters")}
+              {query.data.maxPromptCharacters ?? t("neznámý", "unknown")} {t("znaků", "characters")}
             </dd>
             <dt>{t("Přílohy", "Attachments")}</dt>
             <dd>

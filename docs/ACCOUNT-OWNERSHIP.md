@@ -4,9 +4,9 @@
 still off, and it is off by a variable that is not set.**
 
 This is how `chat.voidagent.tech` becomes multi-tenant, so that an account
-created on the marketing site sees only its own data. It exists because
-`docs/APPWRITE-AUTH.md` forbids enabling public signup until every cloud read
-and write is scoped by a verified owner.
+created on the marketing site sees only its own data. It exists because public
+signup may not be enabled until every cloud read and write is scoped by a
+verified owner.
 
 ## Supabase migration checkpoint
 
@@ -229,6 +229,19 @@ trigger lifted. It recovers GUI events that only exist inside pre-existing
 session documents, takes the owner from the row the event came from, and runs
 after the keys are in place so every row it writes already carries an owner.
 
+## Follow-up migrations 0002 and 0003
+
+Two later migrations close holes outside the ownership rewrite, and an existing
+deployment needs both. `cloud/0002-immutable-function-search-path.sql` sets the
+immutability trigger function's search path to empty so the function resolves
+nothing through the caller's search_path. `cloud/0003-append-only-truncate.sql`
+adds statement-level TRUNCATE triggers to the append-only tables: the row
+triggers this document describes fire on UPDATE and DELETE, never on TRUNCATE,
+which is statement-level DDL. Both migrations are idempotent, every object in
+them is schema-qualified, and running them against a database provisioned from
+the current `cloud/schema.sql` is a no-op because the schema already carries
+their shape.
+
 Steps 4 and 5 take `ACCESS EXCLUSIVE` and build a unique index per table. On a
 beta sized table that is short, but it is a lock: run it once, in a quiet
 moment, with the deploy paused.
@@ -236,9 +249,8 @@ moment, with the deploy paused.
 ## What must be true before signup is enabled
 
 Signup is off because `NOMO_ACCOUNT_SIGNUP` is not set, and that variable is
-the only thing standing between the beta and public registration. The gate in
-`docs/APPWRITE-AUTH.md` is what it may not be turned on against. Of its four
-conditions:
+the only thing standing between the beta and public registration. The four
+conditions below are what it may not be turned on against:
 
 1. **Done, and enforced by a test rather than by review.** Every statement
    carries an owner, `cloud/owner.test.mjs` parses them, and a statement that
@@ -252,7 +264,7 @@ conditions:
    The repository does not commit a captured run of that gate, so no claim is
    made here about a particular run having passed; what is verifiable from the
    tree is that the suite exists, is wired into the gate, and is run by
-   `.github/workflows/cloud-integration.yml` against a job scoped PostgreSQL 17.
+   The former hosted cloud-integration workflow was retired; do not use it as a verification or approval gate.
 3. **Done, as a decision.** The operator is a distinct scoped role with no
    implicit access to anybody's rows, as described above.
 4. **Done, as a decision.** The demo namespace is owned.
@@ -286,9 +298,9 @@ append-only triggers. A ledger update remained blocked. A second scratch
 database with a malformed event caused the migration to fail; after rollback,
 the owner columns were absent and both triggers remained enabled. This verifies
 the migration mechanics only against a disposable synthetic database. It does
-not show that the live beta is migrated or validate an Appwrite migration or
-rollback. No raw test log is committed. The CI integration runner starts from
-`cloud/schema.sql`, so it does not exercise this legacy migration path.
+not show that the live beta is migrated. No raw test log is committed. The CI
+integration runner starts from `cloud/schema.sql`, so it does not exercise this
+legacy migration path.
 
 The owner is threaded through the workflow as a durable argument rather than
 re-derived inside a step: `cloud/workflow.mjs` takes the owner the launching

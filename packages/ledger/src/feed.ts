@@ -12,6 +12,8 @@ export type LedgerFeedRecord = {
   readonly decision: string;
   readonly argsDigest: string;
   readonly captureDigest?: string;
+  /** Operator decision latency when the signed record measured one. */
+  readonly approvalMs?: number;
   /**
    * Present only on entries that carry a reason. Its absence is the record
    * making no attribution claim, which is a different fact from a record
@@ -50,6 +52,12 @@ export type FeedClock = {
 export type WatchLedgerFeedOptions = {
   readonly pollMs?: number;
   readonly clock?: FeedClock;
+  // Called when a read or verification rejects. Without it the rejection is
+  // unhandled: the feed freezes at the last good page with no sign anywhere,
+  // and a frozen ledger view reads stale state as though it were live. The
+  // watcher keeps polling either way, because a mid-rotation or replaced file
+  // can read badly once and cleanly the next tick.
+  readonly onError?: (error: unknown) => void;
 };
 
 export type LedgerFeedWatch = {
@@ -95,15 +103,20 @@ export function watchLedgerFeed(
   const tick = (): void => {
     if (closed || running) return;
     running = true;
-    void readLedgerFeed(ledgerPath)
-      .then((page) => {
+    void readLedgerFeed(ledgerPath).then(
+      (page) => {
         if (closed) return;
         if (page.head !== lastHead) onChange(page);
         lastHead = page.head;
-      })
-      .finally(() => {
-        running = false;
-      });
+      },
+      // Two-argument then, not catch: a throw inside the consumer's onChange
+      // is the consumer's own bug and must not report as a ledger read error.
+      (error) => {
+        if (!closed) options.onError?.(error);
+      },
+    ).finally(() => {
+      running = false;
+    });
   };
 
   if (options.clock !== undefined) {
@@ -146,6 +159,9 @@ function toFeedRecord(entry: JsonlEntry): LedgerFeedRecord {
     decision,
     argsDigest,
     ...(typeof body.captureDigest === "string" ? { captureDigest: body.captureDigest } : {}),
+    ...(typeof body.approvalMs === "number" && Number.isFinite(body.approvalMs) && body.approvalMs >= 0
+      ? { approvalMs: body.approvalMs }
+      : {}),
     ...(reason.kind === "attributed" ? { attribution: reason.attribution } : {}),
     ...(reversal.kind === "reversal" ? { reversal: reversal.reversal } : {}),
     keyId: entry.key_id,

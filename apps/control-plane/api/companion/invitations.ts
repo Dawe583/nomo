@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { CompanionStoreError, companionDirectory, companionWorkspace, readStoreFile, writeStoreFile } from "./store.ts";
+import { assertOwnerOnlyDirectory, CompanionStoreError, companionDirectory, companionWorkspace, ensureOwnerOnlyDirectory, readStoreFile, writeStoreFile } from "./store.ts";
 
 /** A pairing invitation is the host operator's one-time authority to create
  * exactly one device. Without it, `POST /api/companion/devices` would mint a
@@ -90,8 +90,9 @@ function parseInvitation(value: unknown, invitationId: string): StoredInvitation
  * route, so nothing is added to the frozen `void.companion.v1` catalog. */
 export function mintInvitation(env: Readonly<NodeJS.ProcessEnv>, now: number = Date.now()): MintedInvitation {
   const workspaceId = companionWorkspace(env);
+  ensureOwnerOnlyDirectory(companionDirectory(env));
   const directory = invitationDirectory(env);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  ensureOwnerOnlyDirectory(directory);
   prune(env, now);
   if (unspentInvitations(env, now).length >= maxUnspentInvitations) {
     throw new CompanionStoreError("invitation_limit", "host already holds the maximum number of unspent pairing invitations");
@@ -112,7 +113,9 @@ export function mintInvitation(env: Readonly<NodeJS.ProcessEnv>, now: number = D
  * unexpired, and not yet claimed. A spent one is retained as evidence but is
  * no longer authority, so it must not hold a slot the operator still needs. */
 function unspentInvitations(env: Readonly<NodeJS.ProcessEnv>, now: number): readonly StoredInvitation[] {
+  assertOwnerOnlyDirectory(companionDirectory(env));
   const directory = invitationDirectory(env);
+  assertOwnerOnlyDirectory(directory);
   let entries: string[];
   try {
     entries = readdirSync(directory);
@@ -148,7 +151,9 @@ const spentRetentionMs = 15 * 60 * 1000;
  * corrupt store into a working one and hide the fault, and the operator is
  * the only party who can decide what to do about it. */
 function prune(env: Readonly<NodeJS.ProcessEnv>, now: number): void {
+  assertOwnerOnlyDirectory(companionDirectory(env));
   const directory = invitationDirectory(env);
+  assertOwnerOnlyDirectory(directory);
   let entries: string[];
   try {
     entries = readdirSync(directory);
@@ -212,6 +217,8 @@ export function consumeInvitation(
   if (typeof invitation !== "string" || !invitationPattern.test(invitation)) {
     throw new CompanionStoreError("invalid_invitation", "pairing requires a host invitation");
   }
+  assertOwnerOnlyDirectory(companionDirectory(env));
+  assertOwnerOnlyDirectory(invitationDirectory(env));
   // A missing record is an invitation refusal. A record that exists but cannot
   // be read is a store fault, and it stays a store fault: reporting it as "no
   // such invitation" would tell an operator their invitation was wrong when
@@ -235,7 +242,7 @@ export function consumeInvitation(
 }
 
 function claim(directory: string, marker: string): void {
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  ensureOwnerOnlyDirectory(directory);
   let handle: number;
   try {
     handle = openSync(marker, "wx", 0o600);

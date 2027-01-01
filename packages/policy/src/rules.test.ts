@@ -418,4 +418,166 @@ rules:
     if (!gated.ok) throw new Error("fixture must load");
     assert.equal(decide(gated, unclassified).kind, "hold");
   });
+
+  test("explicit unknown deny and hold rules match proxy-unclassified calls", () => {
+    const denied = loadPolicy(`
+version: 1
+rules:
+  - match: { class: unknown }
+    decision: deny
+  - match: {}
+    decision: allow
+`);
+    if (!denied.ok) throw new Error("fixture must load");
+    assert.equal(decide(denied, unclassified).kind, "deny");
+
+    const held = loadPolicy(`
+version: 1
+rules:
+  - match: { class: unknown }
+    decision: hold
+    seconds: 60
+  - match: {}
+    decision: deny
+`);
+    if (!held.ok) throw new Error("fixture must load");
+    assert.equal(decide(held, unclassified).kind, "hold");
+  });
+});
+
+describe("an unmeasured class is unclassified whatever the caller claims", () => {
+  const catchAllAllow = loadPolicy(`
+version: 1
+rules:
+  - match: {}
+    decision: allow
+`);
+  if (!catchAllAllow.ok) throw new Error("fixture must load");
+
+  const toolAllow = loadPolicy(`
+version: 1
+rules:
+  - match: { tool: nomo_execute }
+    decision: allow
+  - match: {}
+    decision: deny
+`);
+  if (!toolAllow.ok) throw new Error("fixture must load");
+
+  const unknownAllow = loadPolicy(`
+version: 1
+rules:
+  - match: { class: unknown }
+    decision: allow
+  - match: {}
+    decision: deny
+`);
+  if (!unknownAllow.ok) throw new Error("fixture must load");
+
+  // The recovery path passes observation.reversibility, whose vocabulary
+  // includes the literal string "unknown", and never sets the flag.
+  test("a klass of unknown without the flag never passes a catch-all allow", () => {
+    const unflagged = call({ tool: "nomo_execute", klass: "unknown" });
+    assert.notEqual(decide(catchAllAllow, unflagged).kind, "allow");
+    assert.equal(decide(toolAllow, unflagged).kind, "deny");
+  });
+
+  test("a garbage klass without the flag never passes a broad allow", () => {
+    for (const klass of ["r5", "", "critical", "R3"]) {
+      assert.notEqual(
+        decide(catchAllAllow, call({ klass })).kind,
+        "allow",
+        `klass ${JSON.stringify(klass)} must not be allowed`,
+      );
+    }
+  });
+
+  test("an explicit unknown opt-in still authorizes an unmeasured class", () => {
+    assert.equal(
+      decide(unknownAllow, call({ klass: "unknown" })).kind,
+      "allow",
+    );
+  });
+
+  test("deny and hold treat the recovery literal unknown as both unknown and worst class", () => {
+    const unflagged = call({ tool: "nomo_execute", klass: "unknown" });
+    const unknownDeny = loadPolicy(`
+version: 1
+rules:
+  - match: { class: unknown }
+    decision: deny
+  - match: {}
+    decision: allow
+`);
+    if (!unknownDeny.ok) throw new Error("fixture must load");
+    assert.equal(decide(unknownDeny, unflagged).kind, "deny");
+
+    const r3Hold = loadPolicy(`
+version: 1
+rules:
+  - match: { class: r3 }
+    decision: hold
+    seconds: 60
+  - match: {}
+    decision: deny
+`);
+    if (!r3Hold.ok) throw new Error("fixture must load");
+    assert.equal(decide(r3Hold, unflagged).kind, "hold");
+  });
+
+  test("a garbage klass does not borrow the worst-class rule", () => {
+    const r3Deny = loadPolicy(`
+version: 1
+rules:
+  - match: { class: r3 }
+    decision: deny
+  - match: {}
+    decision: deny
+`);
+    if (!r3Deny.ok) throw new Error("fixture must load");
+    const decision = decide(r3Deny, call({ klass: "critical" }));
+    assert.equal(decision.kind, "deny");
+    if (decision.kind === "deny") assert.equal(decision.ruleIndex, 1);
+  });
+
+  test("measured classes are unaffected by the widened unclassified test", () => {
+    for (const klass of ["r0", "r1", "r2", "r3"]) {
+      assert.equal(decide(catchAllAllow, call({ klass })).kind, "allow");
+    }
+  });
+});
+
+describe("blast_radius comparisons only accept measured counts", () => {
+  const radiusAllow = loadPolicy(`
+version: 1
+rules:
+  - match: { blast_radius: { lt: 100 } }
+    decision: allow
+  - match: {}
+    decision: deny
+`);
+  if (!radiusAllow.ok) throw new Error("fixture must load");
+
+  test("a negative radius never reads as a small one", () => {
+    assert.equal(
+      decide(radiusAllow, call({ blastRadius: -5 })).kind,
+      "deny",
+    );
+  });
+
+  test("fractional, infinite and NaN radii are corruption, not counts", () => {
+    for (const blastRadius of [0.5, Infinity, -Infinity, NaN]) {
+      assert.equal(
+        decide(radiusAllow, call({ blastRadius })).kind,
+        "deny",
+        `radius ${blastRadius} must not satisfy any comparator`,
+      );
+    }
+  });
+
+  test("nonnegative safe integers still measure, including zero", () => {
+    assert.equal(decide(radiusAllow, call({ blastRadius: 0 })).kind, "allow");
+    assert.equal(decide(radiusAllow, call({ blastRadius: 99 })).kind, "allow");
+    assert.equal(decide(radiusAllow, call({ blastRadius: 100 })).kind, "deny");
+  });
 });

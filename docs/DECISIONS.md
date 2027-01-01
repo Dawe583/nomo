@@ -1258,7 +1258,9 @@ it with a status. `apps/apple`, `apps/desktop`, `apps/appwrite-mcp`,
 `fixtures`, `policy`, `marketing`, `site` and the tool directories are open,
 each with the reason it is not closed. They were open before this amendment
 under the root licence; naming them narrows nothing and makes it impossible for
-a reader to guess.
+a reader to guess. The same status applies to `.devin`, `.github`, `.nomo` and
+`.ua`: agent tooling, disabled workflow definitions, the tracked work graph and
+generated repository indexes. None makes a paid entitlement decision.
 
 **Undecided now fails instead of passing.** The classification in
 `scripts/src/licence-line.test.mjs` is a partition, not a list. A top-level
@@ -1583,3 +1585,238 @@ plan are the active product-design references. Conflicting older product
 strategy and sales documents will be removed from the active feature branch
 after valid evidence is migrated. Keep `DECISIONS.md` history, current technical
 contracts and valid operations documentation. Do not rewrite Git history.
+
+## Appwrite removed; Apple app work out of plans, 2026-11-21
+
+The owner decided on 2026-11-21 to stop maintaining Appwrite, which the product
+does not use, and to take Apple app work out of every plan, because the owner
+works on Linux and cannot build or test an iOS or macOS app.
+
+**Appwrite removed completely.** The hosted MCP function directory
+`apps/appwrite-mcp`, the Appwrite auth provider `cloud/auth.mjs`, the
+provisioner `cloud/appwrite.mjs` and the seeder that only its test imported are
+deleted, together with their tests, their documentation and the `appwrite-mcp`
+entry in the gate suite list. `cloud/server.mjs` never imported the auth
+provider or the provisioner, and its account routes are the Supabase broker in
+`cloud/account.mjs`, so no hosted route and no deployment path reached
+Appwrite, and hosted behaviour is unchanged. The licence line, the
+environment-variable gate and the documentation inventory were updated with
+the deletions.
+
+**Apple app work is out of the plans.** The Apple apps plan
+`docs/APPLE-APPS-PLAN.md` and the 1.0.1 Apple release plan
+`docs/superpowers/plans/2026-09-23-nomo-1.0.1-apple-release.md` are deleted, and
+the Apple, iOS, iPadOS, Swift, SwiftUI, Xcode, TestFlight and App Store work
+items, phases, acceptance rows and stop rules are removed from the plans that
+remain. `docs/PLATFORM-REDESIGN-PLAN.md` is predominantly Apple work, so it is
+retired whole with the superseded marker at its head instead of being
+rewritten; web GUI work is planned in `docs/GUI-UPGRADE-PLAN.md`. The
+`apps/apple` sources, the Swift packages, the `apple:*`
+package scripts and the Swift and Apple gate suites are untouched: they stay in
+the tree and report UNRUN on a machine without the Apple toolchain, which is
+what a suite nobody could run has to report. A mention of macOS or Linux as an
+operating system the CLI or the Tauri desktop app runs on is a platform fact
+and stays in the plans.
+
+## Terminal component library: not adopted, 2026-11-25
+
+**Decision.** Whether the interactive workspace should be rendered by a
+terminal component library (Ink or `@opentui/core`) instead of the hand-written
+renderer in `packages/cli/src/tui/`.
+
+**Choice.** Not adopted. The renderer stays hand-written and the frame string
+stays the contract: `renderWorkspace(ui, columns, rows, input, editing, busy,
+visuals)` returns exactly `rows` lines, each padded to `columns`, and that one
+string is what the snapshots, the accessibility tests and the PTY matrix pin.
+No migration is started by this decision.
+
+**Why the library would not buy what this renderer needs.** The renderer is a
+pure function from `WorkspaceTui` state to a width-exact frame, not a retained
+widget tree. Every requirement below is a property of the frame, and each one
+is the thing a React reconciler with its own layout and paint model abstracts
+away:
+
+- **Width-exact rails.** `composerTopRail` must emit exactly 40 cells at 40
+  columns, and a test asserts the cell count. The slot ladder drops a chip whole
+  rather than clipping it. A library's flexbox wrapping is a second width model
+  that has to be reconciled with this one on every row.
+- **Its own cell-width table.** `layout.ts:34` records the package's
+  "no dependency rule" and implements East Asian wide, combining, emoji and
+  symbol-block widths by hand, because a wrong model "made the model undercount
+  real terminal rows while agreeing with itself". That is the worst failure
+  shape for a border-drawing renderer.
+- **Glyph presets.** `NOMO_TUI_SYMBOLS=unicode|ascii|nerd` selects from three
+  glyph sets with ASCII parity, and 59 bundled icon files plus the Kitty
+  graphics path in `brand.ts` sit behind them. `brand.ts` still carries the
+  measured Ink defect: "Ink drops Kitty escapes from frames".
+- **Monochrome and motion guarantees.** `a11y.test.ts` holds that every fact a
+  frame prints is a string: a monochrome terminal, the ASCII preset and a
+  frozen motion frame carry the same words as truecolour, Unicode and animated
+  ones. Colour, glyph weight and motion are decoration, never the only carrier
+  of meaning.
+- **Deterministic snapshots.** 40 frames across five sizes are pinned by
+  SHA-256 of the ANSI-stripped frame plus row count and widest row, with a
+  pinned clock, cwd, git cache and fixtures.
+- **The PTY matrix.** `scripts/src/verify-tui-terminal.py` is 1,280 lines with
+  10 scenario bodies and 54 passing assertions across 40x12, 80x24, 120x40,
+  160x45 and 200x48, matching exact text at exact positions.
+
+**There is no measured performance pressure to relieve.** `perf-budget.test.ts`
+measured a steady-state p95 of 2.98 ms at 200x48 over a 12,799-row transcript
+and 2.41 ms at 80x24, against a 50 ms regression ceiling (run 2026-11-25). The
+adapter already compares rows and writes only changed lines with cursor
+addressing (`workspace-terminal.ts:221-255`), so the native-renderer argument
+for `@opentui/core` does not apply to a workload that is already 16x inside
+budget.
+
+**What it would replace.** All 49 production files in `packages/cli/src/tui/`
+(32,207 lines, 1.16 MB). The load-bearing ones are `workspace.ts` (16,430),
+`workspace-runner.ts` (3,274), `pet.ts` (1,526), `theme-config.ts` (623),
+`brand.ts` (474), `watch.ts` (459), `run-timeline.ts` (454), `palette.ts` (450),
+`activity.ts` (421), `motion.ts` (404), `layout.ts` (385), `charts.ts` (383),
+`workspace-terminal.ts` (383), `session-tree.ts` (378), `tool-browser.ts` (365),
+`inspector.ts` (362), `blocks.ts` (344), `cheatsheet.ts` (330) and
+`diff-panel.ts` (307). It would not replace Workbench, the ledger, policy, the
+proxy or the registry: those own behaviour, and the renderer only reads their
+state. The domain content (what each row says and why) lives inside the same
+files, so a migration has to extract it before it can repaint it.
+
+**Measured cost of the two attempts already made.**
+
+- Ink `^8.0.0` was a `packages/cli` dependency from 2026-10-28 (`0748d41e`) and
+  was gone from the mainline by 2026-11-04 (`14a77b36`). Its known defect is
+  still documented in `brand.ts`.
+- `@opentui/core` 0.6.8 with `@opentui/react` and React 19.3.1 arrived in
+  `dd1e3dd4` (2026-11-01) as an additive adapter over the existing state:
+  `workspace-app.tsx` 518 lines, `workspace-app-model.ts` 160,
+  `workspace-app.render.test.tsx` 635, `workspace-app.test.ts` 95, plus
+  `workspace-runner.ts` +298, `bundle-cli.mjs` +52, `rollup.config.mjs` +19 and
+  179 lockfile lines. It rendered the same `workspaceSurface` rows and kept the
+  text renderer for one-shot snapshots, which is the cheapest possible shape.
+- It was deleted whole in `d3252367` (2026-11-23): -2,286 lines across four
+  files, with `react`, `@types/react`, `@opentui/core` and `@opentui/react`
+  removed from `packages/cli/package.json`, and no replacement capability kept.
+  `scripts/src/verify-opentui-terminal.py` remained orphaned until T12 retired
+  it with no caller.
+- A real replacement is therefore not "port `workspace.ts`". It is 32,207
+  production lines and 20,191 test lines, with all 40 snapshot hashes and all
+  54 PTY assertions re-derived against a different wrapping, width and paint
+  model. The two earlier attempts are the only local measurement of that cost,
+  and neither survived.
+
+**What would be gained, stated fairly.** A JSX component model that new
+contributors can read; library-maintained key, paste and mouse parsing; a native
+renderer with damage tracking and scroll regions; and less bespoke code per new
+screen. None of these is a current defect: the key, paste, mouse and terminal
+lifecycle paths are already covered by `workspace-input-parity.test.ts`,
+`workspace-terminal-lifecycle.test.ts` and the PTY matrix.
+
+**Re-open triggers.** This decision is not permanent. Re-open it when one of
+these becomes measurable:
+
+1. A steady-state frame p95 exceeds the 50 ms ceiling at 200x48 on the target
+   machine and profiling puts the cost in painting rather than row building.
+2. NOMO needs continuous partial redraws or scroll regions the full-frame plus
+   row-diff model cannot meet, such as a live view above roughly 10 frames per
+   second.
+3. New-screen throughput becomes the bottleneck, measured as screens shipped
+   against review cost, not as an opinion about JSX.
+4. A candidate library can reproduce all 40 snapshot hashes and the 54 PTY
+   assertions byte for byte behind an adapter, with the Kitty graphics path and
+   the monochrome guarantees intact.
+
+**Cheapest bounded experiment if someone insists.** Render one screen (Help or
+Models) through the candidate library behind an adapter and diff its bytes
+against the existing snapshot at the five sizes. No production switch, no
+re-baseline, no dependency added to `packages/cli/package.json` until that diff
+is empty. If it is not empty, this decision stands.
+
+**T11 experiment result, 2026-11-25.** The bounded experiment failed at the
+renderer boundary before any layout porting was needed. A temporary spike,
+since removed, fed the exact current Help frame through Ink 8.0.0 with React
+19.3.1 and ink-testing-library 4.0.0. Even with the correct frame as input,
+Ink did not preserve the bytes: at 40x12, 52x16, 80x24, 120x40 and 160x45
+every snapshot hash differed, every line differed, and 246, 461, 1,114, 2,856
+and 4,894 trailing cells were missing. The 120x40 and 160x45 outputs also
+doubled their row counts to 80/40 and 90/45 because width-padded input was
+wrapped before padding was discarded. Ink's own `output.js` ends each line
+with `trimEnd()`, so this is structural rather than a spike tuning mistake.
+No dependency or production file was added, and the spike directory was
+removed as the experiment requires. This decision stands.
+
+## Composer slot ladder and no mode chip, 2026-11-25
+
+**Decision.** Whether the Chat composer rail gets a mode chip, and which
+optional rail slot is dropped first when cells run out.
+
+**Choice.** Keep the mode in its status-row pill and do not add a composer
+mode chip. The rail has about one spare slot at 40 columns, and a second copy
+of the mode would spend it on a claim the status row already makes. The
+optional slots follow one ladder, highest first: queue > attachment > model >
+context > pet dock (`COMPOSER_SLOT_LADDER` in
+`packages/cli/src/tui/workspace.ts`, documented in
+`packages/cli/src/tui/DESIGN.md`). The label and the action hint are required;
+a long label gives up whole trailing words before the hint is lost. A slot that
+does not fit is dropped whole, never clipped, and a shorter lower slot may still
+use the cells a longer higher one could not.
+
+**Why this order.** A queued prompt will send on its own, so it is the fact the
+operator most needs to see; an attachment is part of the draft being written;
+model and context are repeated in the status row; the pet dock is reaction, not
+state, so it goes first.
+
+**Proven by.** `workspace.test.ts` rail-cell assertions at 40, 80, 120, 160 and
+200 columns, and the composer-hint check in
+`scripts/src/verify-tui-terminal.py` at 40x12 through 200x48.
+
+**Rollback.** Revert the ladder constant and the label rule; this decision
+stays unless a mode chip is wanted, in which case remove the status-row pill
+first.
+
+## GitHub Packages CLI identity, 2026-11-30
+
+**Decision.** Prepare an installable NOMO CLI package in GitHub Packages while
+the GitHub namespace `nomo` is unavailable.
+
+**Choice.** Keep the internal workspace package named `@nomo/cli`. Build a
+standalone distribution named `@dawe583/nomo`, matching the existing GitHub
+repository owner. The artifact bundles workspace code and keeps its runtime
+dependencies in the published manifest. Publish only through the manual
+`workflow_dispatch` workflow with the repository `GITHUB_TOKEN`; do not publish
+automatically on tags or releases. GitHub creates the first package as private.
+Its owner changes visibility to public after the first publish if public
+distribution is intended.
+
+**Compatibility.** This does not claim or reserve the `@nomo` GitHub namespace,
+rename internal workspace packages, or publish to npmjs.org. Moving to a future
+`@nomo` package name requires a separate, explicit package migration.
+
+## Rust client closeout: spike retirement and no reconnect surface, 2026-12-02
+
+**Decision.** What happens to the byte-parity spike and the per-wave reconnect
+question now that the migration's parity proof is complete.
+
+**Choice.** Retire `scripts/tui-rs-spike` with its parity gate and both spike
+PTY verifiers, and close r22 as analyzed-not-implemented. The spike answered
+its experiment: ratatui and crossterm reproduce the layout exactly, and the
+production client in packages/tui-rs grew directly out of it. Byte-for-byte
+parity with the TypeScript renderer was the experiment's entry condition,
+never an adoption invariant; the production client deliberately diverges from
+the TypeScript surface, so maintaining a frozen experiment against a moving
+target is dead-code upkeep and its red gate is false signal.
+
+Reconnect semantics get no wire surface. The transport server and the rust
+client are one process pair with joined lifetimes: neither endpoint outlives
+the other, so nothing exists to reconnect to. True reconnect requires a
+detached multi-attach daemon, which is a product decision about session
+sharing, not a wire gap. Backpressure is already honest in both directions:
+the server queues within a bounded byte budget and closes on overflow rather
+than dropping silently; client-to-server intents are operator-paced.
+
+**Compatibility.** No behavior change: the production client, its cargo suite
+and the PTY battery are untouched by the removal. Operators never ran the
+spike. The final_battery PASS at commit 06d7dc54 (15 PTY drivers plus narrow,
+cargo 209/209, transport 61/61) is the migration's parity proof artifact and
+supersedes the spike's narrow evidence. Should a multi-attach daemon become a
+product requirement, this decision is revisited through product planning with
+a fresh design, not resurrected piecemeal.

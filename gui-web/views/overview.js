@@ -1,6 +1,9 @@
 window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.overview = function (root) {
   var F = window.NOMO_FIXTURES;
+  var H = window.NOMO_HTML;
+  var esc = H.esc;
+  var tone = H.toneClass;
   var hero = document.createElement("div");
   hero.className = "hero-dark";
   hero.innerHTML = "<h1>Every write, reversible or accounted for</h1>" +
@@ -50,8 +53,8 @@ window.NOMO_VIEWS.overview = function (root) {
   var recent = document.createElement("div");
   recent.className = "card section";
   var rows = F.calls.slice(-5).reverse().map(function (c) {
-    return "<tr><td class='mono'>" + c.t + "</td><td class='mono'>" + c.tool + "</td>" +
-      "<td><span class='badge-" + c.cls.toLowerCase() + "'>" + c.cls + "</span></td><td>" + c.decision + "</td></tr>";
+    return "<tr><td class='mono'>" + esc(c.t) + "</td><td class='mono'>" + esc(c.tool) + "</td>" +
+      "<td><span class='badge-" + tone(c.cls) + "'>" + esc(c.cls) + "</span></td><td>" + esc(c.decision) + "</td></tr>";
   }).join("");
   recent.innerHTML = "<h3>Recent calls</h3><table class='table'><tr><th>Time</th><th>Tool</th><th>Class</th><th>Decision</th></tr>" + rows + "</table>";
   root.appendChild(recent);
@@ -86,7 +89,7 @@ window.NOMO_VIEWS.overview = function (root) {
     var connected = F.providers.filter(function (p) { return p.status === "connected"; }).length;
     prov.innerHTML =
       "<div class='card'><div class='stat-num'>" + connected + "/" + F.providers.length + "</div><div class='muted'>providers connected</div><p><a href='#/providers'>Manage providers</a></p></div>" +
-      "<div class='card'><div class='stat-num small-mono mono' style='font-size:20px'>" + F.routing.def + "</div><div class='muted'>default model, $" + F.usage.spent.toFixed(2) + " of $" + F.usage.budget.toFixed(2) + " spent</div><p><a href='#/models'>Models and spend</a></p></div>" +
+      "<div class='card'><div class='stat-num small-mono mono' style='font-size:20px'>" + esc(F.routing.def) + "</div><div class='muted'>default model, $" + F.usage.spent.toFixed(2) + " of $" + F.usage.budget.toFixed(2) + " spent</div><p><a href='#/models'>Models and spend</a></p></div>" +
       "<div class='card'><div class='stat-num'>" + F.models.length + "</div><div class='muted'>models in catalog</div><p><a href='#/models'>Open catalog</a></p></div>";
     root.appendChild(prov);
   }

@@ -50,7 +50,7 @@ export async function read(owner, key, client) {
   assertOwner(owner);
   return (
     await (client ?? database()).query(
-      "SELECT document FROM void_cloud_state WHERE owner=$1 AND key=$2",
+      "SELECT document FROM public.void_cloud_state WHERE owner=$1 AND key=$2",
       [owner, key],
     )
   ).rows[0]?.document;
@@ -60,12 +60,12 @@ export async function write(owner, key, value, client) {
   if (!client) return transaction(owner, key, (c) => write(owner, key, value, c));
   if (key.startsWith("session:") && value?.events?.length) {
     await client.query(
-      "INSERT INTO void_cloud_events(owner,session_id,seq,event) SELECT $1,$2,(e->>'seq')::integer,e FROM jsonb_array_elements($3::jsonb) e ON CONFLICT DO NOTHING",
+      "INSERT INTO public.void_cloud_events(owner,session_id,seq,event) SELECT $1,$2,(e->>'seq')::integer,e FROM jsonb_array_elements($3::jsonb) e ON CONFLICT DO NOTHING",
       [owner, value.id, JSON.stringify(value.events)],
     );
   }
   await client.query(
-    "INSERT INTO void_cloud_state(owner,key,document) VALUES ($1,$2,$3) ON CONFLICT(owner,key) DO UPDATE SET document=EXCLUDED.document",
+    "INSERT INTO public.void_cloud_state(owner,key,document) VALUES ($1,$2,$3) ON CONFLICT(owner,key) DO UPDATE SET document=EXCLUDED.document",
     [
       owner,
       key,
@@ -81,7 +81,7 @@ export async function sessions(owner) {
   assertOwner(owner);
   return (
     await database().query(
-      "SELECT (document - 'messages' - 'events' - 'provider' - 'connected' - 'tools' - 'upstream' - 'pending' - 'queue') || jsonb_build_object('hasPending', document->'pending' IS NOT NULL AND document->'pending' <> 'null'::jsonb, 'contextMessages', jsonb_array_length(COALESCE(document->'messages','[]'::jsonb))) AS document FROM void_cloud_state WHERE owner=$1 AND key LIKE 'session:%' AND document->>'workspace' NOT LIKE 'qa-%' ORDER BY document->>'createdAt' DESC",
+      "SELECT (document - 'messages' - 'events' - 'provider' - 'connected' - 'tools' - 'upstream' - 'pending' - 'queue') || jsonb_build_object('hasPending', document->'pending' IS NOT NULL AND document->'pending' <> 'null'::jsonb, 'contextMessages', jsonb_array_length(COALESCE(document->'messages','[]'::jsonb))) AS document FROM public.void_cloud_state WHERE owner=$1 AND key LIKE 'session:%' AND document->>'workspace' NOT LIKE 'qa-%' ORDER BY document->>'createdAt' DESC",
       [owner],
     )
   ).rows.map((row) => row.document);
@@ -154,7 +154,7 @@ export async function append(owner, body, client) {
   const key = await signer();
   const previous = (
     await client.query(
-      "SELECT entry FROM void_cloud_ledger WHERE owner=$1 AND workspace=$2 ORDER BY seq DESC LIMIT 1",
+      "SELECT entry FROM public.void_cloud_ledger WHERE owner=$1 AND workspace=$2 ORDER BY seq DESC LIMIT 1",
       [owner, body.workspace],
     )
   ).rows[0]?.entry;
@@ -171,7 +171,7 @@ export async function append(owner, body, client) {
     signature: `${key.alg}:${Buffer.from(await key.sign(signingPreimage(key.alg, id, hash))).toString("base64")}`,
   };
   await client.query(
-    "INSERT INTO void_cloud_ledger(owner,workspace,seq,entry) VALUES($1,$2,$3,$4)",
+    "INSERT INTO public.void_cloud_ledger(owner,workspace,seq,entry) VALUES($1,$2,$3,$4)",
     [owner, body.workspace, entry.seq, JSON.stringify(entry)],
   );
   return entry;
@@ -180,7 +180,7 @@ export async function ledger(owner, workspace, client) {
   assertOwner(owner);
   const entries = (
     await (client ?? database()).query(
-      "SELECT entry FROM void_cloud_ledger WHERE owner=$1 AND workspace=$2 ORDER BY seq",
+      "SELECT entry FROM public.void_cloud_ledger WHERE owner=$1 AND workspace=$2 ORDER BY seq",
       [owner, workspace],
     )
   ).rows.map((row) => row.entry);
@@ -279,7 +279,7 @@ export async function eventsAfter(owner, id, after = 0) {
     throw new Error("Invalid event cursor.");
   return (
     await database().query(
-      "SELECT event FROM void_cloud_events WHERE owner=$1 AND session_id=$2 AND seq>$3 ORDER BY seq LIMIT 1000",
+      "SELECT event FROM public.void_cloud_events WHERE owner=$1 AND session_id=$2 AND seq>$3 ORDER BY seq LIMIT 1000",
       [owner, id, after],
     )
   ).rows.map((row) => row.event);
@@ -326,7 +326,7 @@ export async function sessionPage(owner, query) {
   if (query.get("q")) {
     const q = bind(`%${query.get("q").replace(/[\\%_]/g, "\\$&")}%`);
     conditions.push(
-      `(document->>'title' ILIKE ${q} OR EXISTS (SELECT 1 FROM void_cloud_events e WHERE e.owner=$1 AND e.session_id=document->>'id' AND e.event->>'text' ILIKE ${q}))`,
+      `(document->>'title' ILIKE ${q} OR EXISTS (SELECT 1 FROM public.void_cloud_events e WHERE e.owner=$1 AND e.session_id=document->>'id' AND e.event->>'text' ILIKE ${q}))`,
     );
   }
   for (const [key, op] of [
@@ -338,7 +338,7 @@ export async function sessionPage(owner, query) {
   const total = Number(
     (
       await database().query(
-        `SELECT count(*) FROM void_cloud_state WHERE owner=$1 AND ${conditions.join(" AND ")}`,
+        `SELECT count(*) FROM public.void_cloud_state WHERE owner=$1 AND ${conditions.join(" AND ")}`,
         params,
       )
     ).rows[0].count,
@@ -368,7 +368,7 @@ export async function sessionPage(owner, query) {
   const limit = Math.min(100, Math.max(1, Number(query.get("limit")) || 50));
   const rows = (
     await database().query(
-      `SELECT (document - 'messages' - 'events' - 'provider' - 'connected' - 'tools' - 'upstream' - 'pending' - 'queue') || jsonb_build_object('hasPending', document->'pending' IS NOT NULL AND document->'pending' <> 'null'::jsonb) AS metadata, jsonb_array_length(COALESCE(document->'messages','[]'::jsonb)) AS message_count FROM void_cloud_state WHERE owner=$1 AND ${conditions.join(" AND ")} ORDER BY ${column} ${order},key ${order} LIMIT ${bind(limit + 1)}`,
+        `SELECT (document - 'messages' - 'events' - 'provider' - 'connected' - 'tools' - 'upstream' - 'pending' - 'queue') || jsonb_build_object('hasPending', document->'pending' IS NOT NULL AND document->'pending' <> 'null'::jsonb) AS metadata, jsonb_array_length(COALESCE(document->'messages','[]'::jsonb)) AS message_count FROM public.void_cloud_state WHERE owner=$1 AND ${conditions.join(" AND ")} ORDER BY ${column} ${order},key ${order} LIMIT ${bind(limit + 1)}`,
       params,
     )
   ).rows;
@@ -441,7 +441,7 @@ export async function ledgerPage(owner, workspace, query) {
   const total = Number(
       (
         await database().query(
-          `SELECT count(*) FROM void_cloud_ledger WHERE owner=$1 AND ${conditions.join(" AND ")}`,
+          `SELECT count(*) FROM public.void_cloud_ledger WHERE owner=$1 AND ${conditions.join(" AND ")}`,
           params,
         )
       ).rows[0].count,
@@ -458,7 +458,7 @@ export async function ledgerPage(owner, workspace, query) {
   const limit = Math.min(100, Math.max(1, Number(query.get("limit")) || 50));
   const rows = (
       await database().query(
-        `SELECT entry FROM void_cloud_ledger WHERE owner=$1 AND ${conditions.join(" AND ")} ORDER BY seq ${asc ? "ASC" : "DESC"} LIMIT ${bind(limit + 1)}`,
+        `SELECT entry FROM public.void_cloud_ledger WHERE owner=$1 AND ${conditions.join(" AND ")} ORDER BY seq ${asc ? "ASC" : "DESC"} LIMIT ${bind(limit + 1)}`,
         params,
       )
     ).rows.map((r) => r.entry),
@@ -493,7 +493,7 @@ export async function allEvents(owner, id, client) {
   assertOwner(owner);
   return (
     await (client ?? database()).query(
-      "SELECT event FROM void_cloud_events WHERE owner=$1 AND session_id=$2 ORDER BY seq",
+      "SELECT event FROM public.void_cloud_events WHERE owner=$1 AND session_id=$2 ORDER BY seq",
       [owner, id],
     )
   ).rows.map((row) => row.event);

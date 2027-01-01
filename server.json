@@ -1,11 +1,11 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
-  "name": "io.github.Dawe583/void",
+  "name": "io.github.Dawe583/nomo",
   "title": "NOMO",
   "description": "NOMO development workspace for accountable AI tool calls, signed ledgers, and guarded replay.",
   "version": "0.1.0",
   "repository": {
-    "url": "https://github.com/Dawe583/void",
+    "url": "https://github.com/Dawe583/nomo",
     "source": "github",
     "subfolder": "packages/cli"
   }

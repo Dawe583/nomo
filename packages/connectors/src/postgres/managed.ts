@@ -35,6 +35,13 @@ export type ManagedPostgresOptions = {
   schema: string;
   tables: ManagedTable[];
   tenant?: ManagedTenantScope;
+  /**
+   * Cap on concurrently prepared operations. Every prepare pins one dedicated
+   * connection, one open SERIALIZABLE transaction and its advisory locks until
+   * execute or release, so an unbounded prepare stream is a connection-pool
+   * exhaustion primitive. Past the cap, prepare refuses instead of queueing.
+   */
+  maxPendingOperations?: number;
   connect(): Promise<ManagedConnection>;
 };
 
@@ -651,6 +658,9 @@ export function managedPostgresAdapter(
   );
   if (!/^[\w-]{1,100}$/.test(options.workspace))
     throw new Error("Invalid managed workspace.");
+  const maxPendingOperations = options.maxPendingOperations ?? 64;
+  if (!Number.isSafeInteger(maxPendingOperations) || maxPendingOperations < 1)
+    throw new RangeError("maxPendingOperations must be a positive safe integer");
 
   const pending = new Map<
     string,
@@ -707,6 +717,17 @@ export function managedPostgresAdapter(
       )
     )
       throw new Error("Exact non-null primary key required.");
+    // Refuse what JSON cannot carry exactly: a numeric primary key that is not
+    // a safe integer has already lost precision in transit, so binding it would
+    // mutate a row the operator never named while the evidence still reads
+    // consistent. A refused mutation is honest; a wrong-row write is not.
+    if (
+      target.primaryKey.some(
+        (column) =>
+          typeof key[column] === "number" && !Number.isSafeInteger(key[column] as number),
+      )
+    )
+      throw new Error("Numeric primary key values must be safe integers.");
     if (options.tenant && Object.hasOwn(key, options.tenant.column))
       throw new Error("Tenant scope is server-bound and cannot be requested.");
     const unwritable = Object.keys(values).filter(
@@ -781,13 +802,31 @@ export function managedPostgresAdapter(
     );
     const expectedSetting = options.tenant.setting.toLowerCase();
     const expectedColumn = options.tenant.column.toLowerCase();
+    const escape = (literal: string) =>
+      literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // The policies are already constrained to this exact table by the
+    // `polrelid=$1::regclass` lookup, so no unrelated table can certify here.
+    // What substring matching did certify was a policy binding a *different*
+    // object whose name merely contains the configured one: the bare setting
+    // `void.tenant` is a substring of the literal 'void.tenant_evil', and the
+    // bare column `tenant` is a substring of the identifier `tenant_id`, so a
+    // policy binding either would pass while pinning nothing. The match is
+    // tightened to the exact quoted setting literal and the whole identifier.
+    // What remains loose is expression semantics: a disjunctive policy that
+    // mentions both without enforcing equality still passes. That is accepted
+    // because certification is defense-in-depth - every adapter predicate
+    // binds `column = current_setting(setting)` itself, inserts pin the tenant
+    // column, and rows read back out of scope throw - so enforcement never
+    // depended on the policy text.
+    const settingPattern = new RegExp(`'${escape(expectedSetting)}'`);
+    const columnPattern = new RegExp(
+      `(?<![a-z0-9_])${escape(expectedColumn)}(?![a-z0-9_])`,
+    );
     if (
       !policies.some((policy) => {
         const source =
           `${policy.qual ?? ""} ${policy.withCheck ?? ""}`.toLowerCase();
-        return (
-          source.includes(expectedSetting) && source.includes(expectedColumn)
-        );
+        return settingPattern.test(source) && columnPattern.test(source);
       })
     )
       throw new Error(
@@ -909,7 +948,17 @@ export function managedPostgresAdapter(
       const value = row[column];
       if (value === null || value === undefined || typeof value === "object")
         throw new Error("Captured PostgreSQL primary key is invalid.");
-      key[column] = value;
+      // Refuse what JSON cannot carry exactly: a numeric primary key that is
+      // not a safe integer has already lost precision before it reached this
+      // process, so binding it would capture and restore a row the operator
+      // never named. A refused capture is honest; a wrong-row restore is not.
+      if (typeof value === "number" && !Number.isSafeInteger(value))
+        throw new Error("Captured PostgreSQL primary key is not a safe integer.");
+      // defineProperty, not assignment: a primary key column literally named
+      // `__proto__` assigned onto a plain object silently no-ops through the
+      // inherited setter, dropping the column out of every WHERE clause and
+      // resource identity built from the key.
+      Object.defineProperty(key, column, { value, enumerable: true, writable: true, configurable: true });
     }
     return key;
   }
@@ -1032,7 +1081,7 @@ export function managedPostgresAdapter(
           params.push(tenant.setting);
         }
         const rows = await connection.query<{ row: Json }>(
-          `SELECT to_jsonb(target) AS row FROM ${tableName(child.table)} AS target WHERE ${clauses.join(" AND ")}${lock ? " FOR UPDATE" : ""}`,
+          `SELECT to_jsonb(target) AS row FROM ${tableName(child.table)} AS target WHERE ${clauses.join(" AND ")}`,
           params,
         );
         for (const candidate of rows) {
@@ -1042,7 +1091,7 @@ export function managedPostgresAdapter(
             child,
             key,
             tenant,
-            lock,
+            false,
             parent.depth + 1,
           );
           if (capture.row === null)
@@ -1054,7 +1103,35 @@ export function managedPostgresAdapter(
         }
       }
     }
-    return captures;
+    if (!lock) return captures;
+    // Discovery cannot lock as it walks: breadth-first order is data-shaped,
+    // so two concurrent captures whose cascade trees overlap in a different
+    // order would acquire the same advisory locks in opposite order and
+    // deadlock. The serializable snapshot makes the unlocked discovery read
+    // stable, and every row - the root included - is then re-inspected and
+    // locked in one global resource-sorted order, which is the order every
+    // concurrent capture agrees on. The locked re-read is the authoritative
+    // capture; the discovery read only enumerated what exists.
+    const sorted = [...captures].sort((left, right) =>
+      left.resource.localeCompare(right.resource),
+    );
+    const locked = new Map<string, RowCapture>();
+    for (const capture of sorted) {
+      const target = tables.get(capture.table);
+      if (!target) throw new Error("Cascade table is not configured.");
+      const fresh = await inspectRow(
+        connection,
+        target,
+        capture.key,
+        tenant,
+        true,
+        capture.depth,
+      );
+      if (fresh.row === null)
+        throw new Error("Cascade row disappeared during capture.");
+      locked.set(capture.resource, fresh);
+    }
+    return captures.map((capture) => locked.get(capture.resource)!);
   }
 
   async function inspectState(
@@ -1065,7 +1142,17 @@ export function managedPostgresAdapter(
     await requireCurrentMetadata(connection);
     const target = tables.get(m.table)!;
     const tenant = await boundTenant(connection, target);
-    const root = await inspectRow(connection, target, m.key, tenant, lock);
+    // A delete locks inside captureCascade, in resource-sorted order, because
+    // locking the root ahead of every descendant would invert that order
+    // whenever a descendant sorts before its root. Single-row mutations hold
+    // at most one row lock, so their locking order cannot cycle.
+    const root = await inspectRow(
+      connection,
+      target,
+      m.key,
+      tenant,
+      lock && m.action !== "delete",
+    );
     if (tenant && m.action !== "insert" && root.row === null)
       throw new Error(
         "Target is absent or outside the server-bound tenant scope.",
@@ -1127,51 +1214,6 @@ export function managedPostgresAdapter(
       operationKey: plan.operationKey,
       captures,
       tenant: plan.tenant ?? null,
-    };
-  }
-
-  async function stateForCaptures(
-    connection: ManagedConnection,
-    captures: RowCapture[],
-    planTenant: BoundTenantScope | null,
-    lock = false,
-  ): Promise<ManagedState> {
-    const first = tables.get(captures[0]!.table);
-    if (!first) throw new Error("Recovery capture table is not configured.");
-    const actualTenant = await boundTenant(connection, first);
-    if (canonicalJson(actualTenant) !== canonicalJson(planTenant))
-      throw new Error("Server-bound tenant scope changed since capture.");
-    const lookup = async (capture: RowCapture) => {
-      const target = tables.get(capture.table);
-      if (!target) throw new Error("Recovery capture table is not configured.");
-      return inspectRow(
-        connection,
-        target,
-        capture.key,
-        actualTenant,
-        lock,
-        capture.depth,
-      );
-    };
-    const locks = lock
-      ? new Map(
-          await Promise.all(
-            [...captures]
-              .sort((left, right) =>
-                left.resource.localeCompare(right.resource),
-              )
-              .map(
-                async (capture) =>
-                  [capture.resource, await lookup(capture)] as const,
-              ),
-          ),
-        )
-      : null;
-    return {
-      rows: captures
-        .map((capture) => locks?.get(capture.resource) ?? lookup(capture))
-        .map((value) => value as RowCapture),
-      tenant: actualTenant,
     };
   }
 
@@ -1472,6 +1514,8 @@ export function managedPostgresAdapter(
     },
     async prepare(args, observation, id) {
       if (pending.has(id)) throw new Error("Operation already prepared.");
+      if (pending.size >= maxPendingOperations)
+        throw new Error("Too many prepared operations pending dispatch or release.");
       const m = mutation(args);
       const connection = await options.connect();
       try {

@@ -2,16 +2,17 @@ window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.sessions = function (root) {
   root.innerHTML = "";
   var F = window.NOMO_FIXTURES;
+  var esc = window.NOMO_HTML.esc;
   var wrap = document.createElement("div");
   wrap.className = "section";
 
   function paint() {
     wrap.innerHTML = "<h2>Sessions</h2><p class='muted'>Each wrapped agent run is a session. Inspect one, or start a new mock session.</p>" +
       F.sessions.map(function (s, i) {
-        return "<div class='card' style='margin-bottom:16px'><b class='mono'>" + s.id + "</b> " +
-          "<span class='muted'>" + s.status + "</span><br>" +
-          "<span class='muted'>host " + s.host + ", surface " + s.surface + ", transport " + s.transport + ", posture " + s.posture + "</span><br>" +
-          "<span>" + s.calls + " calls, " + s.holds + " holds</span>" +
+        return "<div class='card' style='margin-bottom:16px'><b class='mono'>" + esc(s.id) + "</b> " +
+          "<span class='muted'>" + esc(s.status) + "</span><br>" +
+          "<span class='muted'>host " + esc(s.host) + ", surface " + esc(s.surface) + ", transport " + esc(s.transport) + ", posture " + esc(s.posture) + "</span><br>" +
+          "<span>" + esc(s.calls) + " calls, " + esc(s.holds) + " holds</span>" +
           "<div class='cta-row' style='margin-top:8px'><button class='btn-pearl btn-small' data-inspect='" + i + "'>Inspect</button></div>" +
           "<div class='feed-detail' data-detail='" + i + "' hidden></div></div>";
       }).join("") +
@@ -32,8 +33,8 @@ window.NOMO_VIEWS.sessions = function (root) {
         var s = F.sessions[parseInt(b.getAttribute("data-inspect"), 10)];
         var d = wrap.querySelector("div[data-detail='" + b.getAttribute("data-inspect") + "']");
         d.hidden = !d.hidden;
-        d.innerHTML = "<b class='mono'>" + s.id + "</b><br>Agent " + s.agent + ", " + s.status + ", posture " + s.posture + ".<br>" +
-          "<span class='muted'>" + s.calls + " intercepted calls, " + s.holds + " holds. Transport " + s.transport + " over " + s.surface + ". Mock detail.</span>";
+        d.innerHTML = "<b class='mono'>" + esc(s.id) + "</b><br>Agent " + esc(s.agent) + ", " + esc(s.status) + ", posture " + esc(s.posture) + ".<br>" +
+          "<span class='muted'>" + esc(s.calls) + " intercepted calls, " + esc(s.holds) + " holds. Transport " + esc(s.transport) + " over " + esc(s.surface) + ". Mock detail.</span>";
       };
     });
   }

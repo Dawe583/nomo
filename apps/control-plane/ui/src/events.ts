@@ -1,21 +1,69 @@
 import type { Row } from "./api";
 /** A completed message is authoritative; streamed fragments are transient. */
-export function transcriptEvents(source: Row[]): Row[] {
+export function transcriptEvents(source: readonly Row[]): Row[] {
   const result: Row[] = [];
-  let delta = "",
-    at = "",
-    seq = 0;
+  type PendingDelta = {
+    kind: "answer" | "reasoning";
+    text: string;
+    at: string;
+    seq: unknown;
+  };
+  let pending: PendingDelta[] = [];
+  const appendDelta = (
+    kind: PendingDelta["kind"],
+    event: Row,
+  ) => {
+    const text = event.payload?.text ?? event.text ?? "";
+    if (!text) return;
+    const last = pending.at(-1);
+    if (last?.kind === kind) {
+      last.text += text;
+      last.at = event.at;
+      last.seq = event.seq;
+    } else {
+      pending.push({ kind, text, at: event.at, seq: event.seq });
+    }
+  };
+  const flushPending = () => {
+    for (const part of pending) {
+      if (part.kind === "reasoning") {
+        result.push({
+          seq: "reasoning-stream-" + String(part.seq),
+          kind: "assistant",
+          type: "reasoning.delta",
+          text: part.text,
+          at: part.at,
+          payload: { text: part.text, reasoning: true },
+        });
+      } else {
+        result.push({
+          seq: "stream-" + String(part.seq),
+          kind: "assistant",
+          text: part.text,
+          at: part.at,
+        });
+      }
+    }
+    pending = [];
+  };
   const tools = new Map<string, number>();
   for (const event of source) {
-    if (event.type === "message.delta") {
-      delta += event.payload?.text ?? event.text ?? "";
-      at = event.at;
-      seq = event.seq;
+    if (event.type === "reasoning.delta") {
+      appendDelta("reasoning", event);
       continue;
     }
-    if (event.type === "message.completed") delta = "";
+    if (event.type === "message.delta") {
+      appendDelta("answer", event);
+      continue;
+    }
     if (event.type === "run.status" || event.type === "usage.reported")
       continue;
+    if (event.type === "message.completed") {
+      // The completed answer supersedes its provisional text. Reasoning has
+      // no completed counterpart in the wire contract, so those segments stay.
+      pending = pending.filter((part) => part.kind !== "answer");
+    }
+    flushPending();
     const callId = event.payload?.callId;
     if (
       callId &&
@@ -44,8 +92,7 @@ export function transcriptEvents(source: Row[]): Row[] {
     }
     result.push(event);
   }
-  if (delta)
-    result.push({ seq: "stream-" + seq, kind: "assistant", text: delta, at });
+  flushPending();
   return result;
 }
 

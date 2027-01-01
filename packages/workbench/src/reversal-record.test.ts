@@ -9,9 +9,15 @@ import { loadPolicy } from "../../policy/src/rules.ts";
 import { policyDigest } from "../../policy/src/digest.ts";
 import type { JsonlEntry } from "../../ledger/src/store.ts";
 import type { LedgerAttribution } from "../../ledger/src/attribution.ts";
+import { EVAL_TOOL_EXECUTION } from "./harness-eval-tools.ts";
 
 const MODEL = "fixture-model";
 const PROFILE = "attribution-fixture";
+const EVAL_CASE = {
+  caseId: "production-attribution-fixture",
+  variantId: "sha256:fixture",
+  run: 1,
+};
 
 type Body = Record<string, unknown>;
 
@@ -31,7 +37,7 @@ async function governedSession(t: test.TestContext) {
       const request = JSON.parse(String(options?.body));
       const tool = request.tools.find(
         (item: { function: { description: string } }) =>
-          item.function.description.startsWith("void_workspace_write:"),
+          item.function.description.startsWith("nomo_workspace_write:"),
       );
       assert.ok(tool, "the profile must offer the document write tool");
       return Response.json({ choices: [{ message: { role: "assistant",
@@ -57,12 +63,12 @@ async function governedSession(t: test.TestContext) {
     id: PROFILE,
     name: "Attribution fixture",
     systemPrompt: "Write the requested document.",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "default",
     maxTurns: 4,
     maxContextTokens: 131_072,
   });
-  const session = await app.start("Write the plan.", MODEL, undefined, undefined, PROFILE);
+  const session = await app.startHarnessEval("Write the plan.", MODEL, EVAL_CASE, PROFILE);
   // The default policy holds every class above r0, so the governed call
   // waits for an operator exactly the way a destructive one would.
   for (let poll = 0; poll < 200 && app.pending().length === 0; poll += 1) await delay(10);
@@ -98,7 +104,7 @@ test("a governed workbench record names the policy, the rule, the model and the 
     .map((entry) => entry.body as Body)
     .filter(
       (entry) =>
-        entry.tool === "void_workspace_write" &&
+        entry.tool === "nomo_workspace_write" &&
         typeof entry.decision === "string" &&
         entry.decision.startsWith("hold"),
     );
@@ -112,6 +118,79 @@ test("a governed workbench record names the policy, the rule, the model and the 
     assert.match(attribution.requestDigest ?? "", /^[0-9a-f]{64}$/);
     assert.equal(attribution.rule?.index, 1, "the catch-all hold rule is index 1");
   }
+
+  const toolRecords = (evidence.entries as JsonlEntry[])
+    .map((entry) => entry.body as Body)
+    .filter((entry) => entry.tool === "nomo_workspace_write");
+  assert.ok(toolRecords.length >= 3, "hold, resolution and execution are recorded");
+  for (const body of toolRecords) assert.deepEqual(body.harnessEval, EVAL_CASE);
+});
+
+
+test("eval attribution survives restart for later chain entries", async (t) => {
+  const f = await governedSession(t);
+  await f.app.shutdown();
+  const restarted = f.restart();
+  assert.deepEqual(restarted.get(f.session.id)?.harnessEval, EVAL_CASE);
+
+  await restarted.recordHarnessReward(f.session.id, {
+    caseId: EVAL_CASE.caseId,
+    variantId: EVAL_CASE.variantId,
+    baselineVariantId: null,
+    changedAxis: null,
+    passed: true,
+    guardrails: { deny_rate: 0 },
+    costUsd: 0.001,
+    latencyMs: 400,
+    approvalMs: "unmeasured",
+    weights: { breach: 0.5, cost: 1, latency: 0.001 },
+  });
+
+  const evidence = await restarted.ledger(f.session.workspace);
+  const reward = (evidence!.entries as JsonlEntry[])
+    .map((entry) => entry.body as Body)
+    .filter((body) => body.tool === "harness.reward")
+    .at(-1);
+  assert.ok(reward, "the restarted session must write the reward");
+  assert.deepEqual(reward.harnessEval, EVAL_CASE);
+});
+
+
+test("mismatched eval reward and tool identities are refused before chain writes", async (t) => {
+  const f = await governedSession(t);
+  const before = await f.app.ledger(f.session.workspace);
+  const beforeCount = before?.entries.length ?? 0;
+
+  await assert.rejects(
+    f.app.recordHarnessReward(f.session.id, {
+      caseId: "wrong-case",
+      variantId: EVAL_CASE.variantId,
+      baselineVariantId: null,
+      changedAxis: null,
+      passed: true,
+      guardrails: { deny_rate: 0 },
+      costUsd: 0.001,
+      latencyMs: 400,
+      approvalMs: "unmeasured",
+      weights: { breach: 0.5, cost: 1, latency: 0.001 },
+    }),
+    /Reward case identity does not match/,
+  );
+  await assert.rejects(
+    f.app.recordHarnessEvalTool(f.session.id, {
+      caseId: EVAL_CASE.caseId,
+      variantId: EVAL_CASE.variantId,
+      run: EVAL_CASE.run + 1,
+      toolName: "nomo_workspace_read",
+      toolClass: "r0",
+      ok: true,
+      execution: EVAL_TOOL_EXECUTION,
+    }),
+    /Eval tool case identity does not match/,
+  );
+
+  const after = await f.app.ledger(f.session.workspace);
+  assert.equal(after?.entries.length, beforeCount);
 });
 
 test("an undo names the record it inverts, and the chain still verifies", async (t) => {
@@ -130,7 +209,7 @@ test("an undo names the record it inverts, and the chain still verifies", async 
   assert.equal(after!.result.ok, true);
   const undo = (after!.entries as JsonlEntry[])
     .map((entry) => entry.body as Body)
-    .filter((body) => body.tool === "void_workspace_undo");
+    .filter((body) => body.tool === "nomo_workspace_undo");
   assert.equal(undo.length, 1);
   assert.deepEqual(undo[0]!.reversal, { seq: forward.seq, digest: forward.hash });
 });
@@ -156,7 +235,7 @@ test("an undo whose forward record is not in the chain is refused", async (t) =>
   const evidence = await restarted.ledger(f.session.workspace);
   assert.equal(
     (evidence!.entries as JsonlEntry[]).some(
-      (entry) => (entry.body as Body).tool === "void_workspace_undo",
+      (entry) => (entry.body as Body).tool === "nomo_workspace_undo",
     ),
     false,
     "a refused undo writes no record",

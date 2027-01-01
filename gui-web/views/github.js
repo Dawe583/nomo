@@ -24,7 +24,22 @@ window.NOMO_VIEWS.github = function (root) {
     });
   }
   function esc(s) {
-    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return window.NOMO_HTML.esc(s);
+  }
+  function avatarUrl(value) {
+    return window.NOMO_HTML.safeUrl(value, ["https:"], function (host) {
+      return host === "avatars.githubusercontent.com" || host.endsWith(".githubusercontent.com");
+    });
+  }
+  function githubHtmlUrl(value) {
+    return window.NOMO_HTML.safeUrl(value, ["https:"], function (host) {
+      return host === "github.com" || host.endsWith(".github.com");
+    });
+  }
+  function pullsPath(fullName) {
+    var parts = String(fullName || "").split("/");
+    if (parts.length !== 2 || !/^[A-Za-z0-9_.-]+$/.test(parts[0]) || !/^[A-Za-z0-9_.-]+$/.test(parts[1])) return null;
+    return "/repos/" + encodeURIComponent(parts[0]) + "/" + encodeURIComponent(parts[1]) + "/pulls?state=open";
   }
 
   function paintSetup() {
@@ -47,12 +62,12 @@ window.NOMO_VIEWS.github = function (root) {
       "<div id='gh-body'></div>";
     api("/user").then(function (u) {
       api("/user/repos?per_page=20&sort=updated").then(function (repos) {
-        var body = "<div class='card'><h3><img src='" + esc(u.avatar_url) + "' width='44' height='44' alt=''> " + esc(u.login) + "</h3>" +
-          "<p class='muted small'>public repos " + u.public_repos + " <span class='key-badge'>token: ends " + esc(token().slice(-4)) + "</span></p>" +
+        var body = "<div class='card'><h3><img src='" + esc(avatarUrl(u.avatar_url)) + "' width='44' height='44' alt=''> " + esc(u.login) + "</h3>" +
+          "<p class='muted small'>public repos " + esc(u.public_repos) + " <span class='key-badge'>token stored in this browser</span></p>" +
           "<div class='toolbar'><button class='btn-pearl btn-small' id='gh-out'>Sign out</button></div></div>" +
           "<div class='card section'><h3>Repos</h3><div class='table-wrap'><table class='table'><thead><tr><th>Repo</th><th>Stars</th><th>Updated</th><th></th></tr></thead><tbody>" +
           repos.map(function (r, i) {
-            return "<tr><td class='mono'>" + esc(r.full_name) + "</td><td class='mono'>" + r.stargazers_count + "</td>" +
+            return "<tr><td class='mono'>" + esc(r.full_name) + "</td><td class='mono'>" + esc(r.stargazers_count) + "</td>" +
               "<td class='mono'>" + esc((r.updated_at || "").slice(0, 10)) + "</td>" +
               "<td><button class='btn-pearl btn-small' data-repo='" + i + "'>PRs</button></td></tr>";
           }).join("") + "</tbody></table></div></div><div id='gh-prs'></div>";
@@ -66,12 +81,17 @@ window.NOMO_VIEWS.github = function (root) {
             var r = repos[parseInt(b.getAttribute("data-repo"), 10)];
             var box = wrap.querySelector("#gh-prs");
             box.innerHTML = "<div class='skel'><span style='width:60%'></span><span style='width:45%'></span></div>";
-            api("/repos/" + r.full_name + "/pulls?state=open").then(function (prs) {
+            var path = pullsPath(r.full_name);
+            if (!path) {
+              box.innerHTML = "<div class='card'><p>Repository name malformed, PRs not opened.</p></div>";
+              return;
+            }
+            api(path).then(function (prs) {
               box.innerHTML = "<div class='card section'><h3>Open PRs: " + esc(r.full_name) + "</h3>" +
                 (prs.length === 0 ? "<p class='muted'>No open pull requests.</p>" :
                   "<div class='table-wrap'><table class='table'><thead><tr><th>#</th><th>Title</th><th>State</th></tr></thead><tbody>" +
                   prs.map(function (p) {
-                    return "<tr><td class='mono'>" + p.number + "</td><td><a href='" + esc(p.html_url) + "' target='_blank' rel='noopener'>" + esc(p.title) + "</a></td><td>" + esc(p.state) + "</td></tr>";
+                    return "<tr><td class='mono'>" + esc(p.number) + "</td><td><a href='" + esc(githubHtmlUrl(p.html_url)) + "' target='_blank' rel='noopener'>" + esc(p.title) + "</a></td><td>" + esc(p.state) + "</td></tr>";
                   }).join("") + "</tbody></table></div>") + "</div>";
             }).catch(function (e) {
               box.innerHTML = "<div class='card'><p>PRs failed: " + esc(e.message) + ".</p></div>";

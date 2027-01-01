@@ -1,6 +1,6 @@
 {
   "name": "@nomo/agent-policy",
-  "version": "0.1.0",
+  "version": "1.1.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -25,10 +25,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dawe583/void.git",
+    "url": "git+https://github.com/Dawe583/nomo.git",
     "directory": "packages/agent-policy"
   },
-  "homepage": "https://github.com/Dawe583/void/tree/main/packages/agent-policy",
+  "homepage": "https://github.com/Dawe583/nomo/tree/main/packages/agent-policy",
   "engines": {
     "node": ">=24"
   }

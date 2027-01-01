@@ -1,4 +1,5 @@
 import type { Model, ModelMessage, ModelReply } from "../provider.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 /**
  * Pinned provider APIs not implemented by Workbench. These names remain
@@ -168,6 +169,8 @@ export type AwsCredentialProvider = () => Promise<{
   readonly sessionToken?: string;
 }>;
 export type ProviderAdapterDependencies = {
+  /** Where "Sign in with ChatGPT" keeps its tokens. */
+  readonly chatGptDirectory?: string;
   readonly awsCredentialProvider?: AwsCredentialProvider;
 };
 
@@ -185,12 +188,33 @@ export type ProviderAdapterConfig = {
 
 export interface ProviderClient {
   models(): Promise<readonly Model[]>;
+  /**
+   * One model turn.
+   *
+   * `onDelta` receives the answer text. `onReasoning` receives provider-native
+   * reasoning text when the transport actually emits it: Anthropic
+   * `thinking_delta`, Chat Completions `reasoning_content`/`reasoning`,
+   * Responses reasoning-summary deltas, Bedrock `reasoningContent`. A
+   * transport without a reasoning channel never calls it, so a caller must
+   * not present silence, latency or any other timing signal as thinking.
+   *
+   * Reasoning is not answer text: it is never returned in
+   * `reply.message.content`, never becomes a tool call and never completes a
+   * turn. Both callbacks are optional, so a five-argument caller keeps the
+   * behaviour it had.
+   *
+   * `options.reasoning` is a validated provider-native reasoning control, not
+   * a display toggle. Transports without a source-backed control reject it
+   * rather than silently falling back to their default.
+   */
   complete(
     model: string,
     messages: readonly ModelMessage[],
     tools: readonly unknown[],
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply>;
   redact(text: string): string;
 }

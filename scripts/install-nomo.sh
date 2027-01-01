@@ -13,7 +13,11 @@
 #           because `nomo update` owns fetching new commits.
 #   Step 3: pnpm install --frozen-lockfile inside the tree, but only when
 #           node_modules is absent or older than the lockfile.
-#   Step 4: write the launcher at ~/.local/bin/nomo, which execs the CLI entry
+#   Step 4: build the Rust TUI client (the default frontend) when cargo is
+#           available. Skipped with a printed fallback note when it is not:
+#           the TypeScript frontend remains usable through `--frontend ts`,
+#           so a missing rust toolchain never breaks the install itself.
+#   Step 5: write the launcher at ~/.local/bin/nomo, which execs the CLI entry
 #           from $NOMO_HOME and passes every argument through untouched.
 #
 # Environment:
@@ -115,7 +119,11 @@ fi
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "pnpm not found, trying corepack fallback..." >&2
-  if ! corepack enable && corepack prepare pnpm@10.33.0 --activate; then
+  # A successful enable is not enough if its shim is outside PATH.
+  # The install and later `nomo update` both invoke pnpm by name.
+  if ! command -v corepack >/dev/null 2>&1 ||
+    ! corepack enable pnpm ||
+    ! command -v pnpm >/dev/null 2>&1; then
     echo "error: pnpm is not installed and corepack fallback failed (need pnpm@10.33.0)" >&2
     exit 1
   fi
@@ -143,10 +151,10 @@ else
   # `set -e` would let git's own 128 escape here, and this script documents 1
   # for a failed clone. A caller checking one exit code must not have to know
   # which tool failed.
-  if ! git clone --depth 1 https://github.com/Dawe583/void.git "$NOMO_HOME"; then
+  if ! git clone --depth 1 https://github.com/Dawe583/nomo.git "$NOMO_HOME"; then
     echo "error: cloning NOMO into $NOMO_HOME failed." >&2
-    echo "       Check the network, and check that you can reach a private" >&2
-    echo "       repository. If NOMO_HOME was created by a failed earlier run," >&2
+    echo "       Check the network and whether https://github.com/Dawe583/nomo.git is reachable." >&2
+    echo "       If NOMO_HOME was created by a failed earlier run," >&2
     echo "       remove it and run this again." >&2
     exit 1
   fi
@@ -162,12 +170,33 @@ if [ ! -d "$NOMO_HOME/node_modules" ] || [ "$NOMO_HOME/pnpm-lock.yaml" -nt "$NOM
   echo "installing dependencies ..."
   # Non-interactive: pnpm may need to purge a stale modules dir (e.g. after a
   # Node major change) and refuses to ask without a TTY.
-  (cd "$NOMO_HOME" && CI=true pnpm install --frozen-lockfile)
+  (cd "$NOMO_HOME" && CI=true pnpm install --frozen-lockfile) || exit 1
 else
   echo "dependencies already current"
 fi
 
-# Step 4: the launcher.
+# Step 4: the Rust TUI client, the default frontend since the 2026-12-03 flip.
+# A missing cargo never fails the install: the launcher still lands and the
+# operator can either install rust later (one `cargo build --release` inside
+# the tree) or run the TypeScript frontend with `nomo tui --frontend ts`. The
+# binary lookup accepts both debug and release profiles; release is what this
+# builds because a default surface should not pay debug startup cost.
+if command -v cargo >/dev/null 2>&1; then
+  # Source files and Cargo.lock can change without touching Cargo.toml.
+  # Let Cargo decide whether the existing release needs rebuilding.
+  echo "checking the rust tui client build (first build compiles dependencies) ..."
+  (cd "$NOMO_HOME/packages/tui-rs" && cargo build --release) || {
+    echo "warning: cargo build failed; the default rust frontend will be unavailable" >&2
+    echo "         until it builds. Fallback meanwhile: nomo tui --frontend ts" >&2
+  }
+else
+  echo "warning: cargo not found; skipping the rust tui client build." >&2
+  echo "         the default frontend needs it - install rust and run" >&2
+  echo "         (cd $NOMO_HOME/packages/tui-rs && cargo build --release)," >&2
+  echo "         or use the TypeScript frontend: nomo tui --frontend ts" >&2
+fi
+
+# Step 5: the launcher.
 mkdir -p "$launcher_dir"
 if [ -e "$launcher" ] && ! grep -qF "$marker" "$launcher"; then
   echo "error: $launcher exists and was not $marker; refusing to overwrite it." >&2
@@ -194,7 +223,7 @@ entry="\$NOMO_HOME/$entry"
 if [ ! -f "\$entry" ]; then
   echo "error: no NOMO install at \$NOMO_HOME (\$entry is missing)" >&2
   echo "       run scripts/install-nomo.sh from a NOMO checkout, or clone the tree yourself:" >&2
-  echo "       git clone https://github.com/Dawe583/void.git \"\$NOMO_HOME\"" >&2
+  echo "       git clone https://github.com/Dawe583/nomo.git \"\$NOMO_HOME\"" >&2
   exit 1
 fi
 # exec, not a subshell: the TUI owns the terminal, so this process must keep

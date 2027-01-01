@@ -5,6 +5,7 @@ import type { HarnessSettings } from "../harness-settings.ts";
 import { OpenAIResponsesAdapter } from "./openai-responses.ts";
 import { signBedrockRequest, type AwsCredentials } from "./aws-sigv4.ts";
 import type { AwsCredentialProvider, ProviderAdapterConfig, ProviderClient } from "./types.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 function credentialSecrets(credentials: AwsCredentials | undefined): string[] {
   return [credentials?.secretAccessKey, credentials?.accessKeyId, credentials?.sessionToken]
@@ -84,6 +85,8 @@ export class BedrockMantleResponsesAdapter implements ProviderClient {
     tools: readonly unknown[],
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply> {
     if (model !== this.model) throw new Error("Bedrock Mantle model is not configured.");
     const credentials = await this.resolveCredentials();
@@ -94,7 +97,9 @@ export class BedrockMantleResponsesAdapter implements ProviderClient {
       this.settings,
     );
     const stream = onDelta ? this.streamRedactor(onDelta, secrets) : undefined;
-    const reply = await responses.complete(model, messages, tools, signal, stream?.emit);
+    const reasoningStream = onReasoning ? this.streamRedactor(onReasoning, secrets) : undefined;
+    const reply = await responses.complete(model, messages, tools, signal, stream?.emit, reasoningStream?.emit, options);
+    await reasoningStream?.flush();
     await stream?.flush();
     return redactReply(reply, secrets);
   }

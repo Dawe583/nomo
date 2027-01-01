@@ -555,5 +555,122 @@ class ClientContractTest(unittest.TestCase):
                     NomoTransportClient("127.0.0.1", 8080, token_env=name)
 
 
+    # -------------------------------------------- wave-4 regression tests
+
+    def test_notification_unauthorised_is_refused(self) -> None:
+        # A notification has no body to inspect, but the status still says
+        # whether the peer accepted it. Accepting a refusal here would let a
+        # caller believe the handshake completed when it did not.
+        def handler(request: Any) -> ScriptedReply:
+            return ScriptedReply(status=401, body=b"")
+
+        _server, client = self.serve(handler)
+        with self.assertRaises(NomoTransportError) as caught:
+            client.initialize()
+        self.assertIn("401", str(caught.exception))
+
+    def test_notification_server_error_is_refused(self) -> None:
+        def handler(request: Any) -> ScriptedReply:
+            if echo_method(request.body) == "notifications/initialized":
+                return ScriptedReply(status=500, body=b"")
+            return json_reply({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "serverInfo": {"name": "n", "version": "1"},
+                },
+            })
+
+        _server, client = self.serve(handler)
+        with self.assertRaises(NomoTransportError) as caught:
+            client.initialize()
+        self.assertIn("HTTP 500", str(caught.exception))
+
+    def test_event_stream_with_invalid_utf8_is_refused(self) -> None:
+        # Decoding with "replace" would rewrite the bytes the peer sent and
+        # then act on the rewrite; the plain JSON path already refuses this.
+        def handler(request: Any) -> ScriptedReply:
+            return ScriptedReply(
+                headers={"content-type": "text/event-stream"},
+                body=b'data: {"jsonrpc":"2.0","id":1,"result":{"tools":[],"x":"\xff"}}\n\n',
+            )
+
+        _server, client = self.serve(handler)
+        with self.assertRaises(NomoTransportError) as caught:
+            client.list_tools()
+        self.assertIn("UTF-8", str(caught.exception))
+
+    def test_event_stream_big_int_is_a_transport_refusal(self) -> None:
+        # Python caps integer digit conversion; the ValueError that raises is
+        # not a JSONDecodeError, and it must not escape as a foreign type.
+        def handler(request: Any) -> ScriptedReply:
+            return ScriptedReply(
+                headers={"content-type": "application/json"},
+                body=b'{"jsonrpc":"2.0","id":1,"result":{"n":' + b"1" * 5000 + b"}}",
+            )
+
+        _server, client = self.serve(handler)
+        with self.assertRaises(NomoTransportError) as caught:
+            client.list_tools()
+        self.assertIn("malformed JSON", str(caught.exception))
+
+    def test_session_id_with_a_control_character_is_refused(self) -> None:
+        def handler(request: Any) -> ScriptedReply:
+            return json_reply(
+                {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}},
+                **{"mcp-session-id": "abc\x01def"},
+            )
+
+        _server, client = self.serve(handler)
+        with self.assertRaises(NomoTransportError) as caught:
+            client.list_tools()
+        self.assertIn("session id", str(caught.exception))
+
+    def test_unbounded_session_id_is_refused(self) -> None:
+        def handler(request: Any) -> ScriptedReply:
+            return json_reply(
+                {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}},
+                **{"mcp-session-id": "s" * 5000},
+            )
+
+        _server, client = self.serve(handler)
+        with self.assertRaises(NomoTransportError) as caught:
+            client.list_tools()
+        self.assertIn("session id", str(caught.exception))
+
+    def test_non_ascii_token_is_refused_before_the_socket(self) -> None:
+        os.environ[TOKEN_ENV] = "žluťoučký"
+        try:
+            with self.assertRaises(NomoTransportError) as caught:
+                NomoTransportClient("127.0.0.1", 1, token_env=TOKEN_ENV)
+            self.assertIn("cannot be sent", str(caught.exception))
+        finally:
+            os.environ.pop(TOKEN_ENV, None)
+
+    def test_close_verdict_is_not_overwritten_by_a_late_answer(self) -> None:
+        # close() files a pending call as outcome unknown. The worker finishing
+        # afterwards must not rewrite that verdict, or two reads of one handle
+        # would disagree.
+        release = threading.Event()
+
+        def handler(request: Any) -> ScriptedReply:
+            release.wait(timeout=30)
+            return json_reply({"jsonrpc": "2.0", "id": 1, "result": {"late": True}})
+
+        try:
+            _server, client = self.serve(handler)
+            call = client.call_tool("nomo_execute", {}, "key-1")
+            client.close()
+            release.set()
+            for worker in list(client._workers):
+                worker.join(timeout=10)
+            with self.assertRaises(NomoTransportError) as caught:
+                client.await_hold(call.hold_id, timeout=5)
+            self.assertIn("outcome unknown", str(caught.exception))
+        finally:
+            release.set()
+
 if __name__ == "__main__":
     unittest.main()

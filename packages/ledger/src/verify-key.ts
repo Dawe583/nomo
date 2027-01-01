@@ -35,15 +35,16 @@
  */
 
 import { createPublicKey } from "node:crypto";
-import { mkdir, open, readFile, readdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { devKeyDir, devKeyIdFromSpki, keyProviderFromPkcs8, retainedKeyProvider } from "./sign.ts";
 import type { KeyProvider } from "./index.ts";
 import type { JsonlEntry } from "./store.ts";
 import { readLedgerEntries, type PublicKeyLookup } from "./verify.ts";
-import { dataDir } from "./paths.ts";
+import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, dataDir } from "./paths.ts";
 import { envValue } from "./env-compat.ts";
 
 /** Base64 SPKI DER, inline. Supplied out of band, never written to a file. */
@@ -130,9 +131,9 @@ export type VerificationKey = {
   readonly degraded: boolean;
   /**
    * True only when the bytes came from the operator and the agent could not
-   * have chosen them: `NOMO_VERIFY_KEY`, or a trust file at a path outside the
-   * default `~/.nomo/trust/` location. False for a trust file at the default
-   * path, and for every source that reads signing key material.
+   * have chosen them: `NOMO_VERIFY_KEY`, or a trust file at a path outside
+   * every NOMO data tree. False for a trust file inside the data tree, and
+   * for every source that reads signing key material.
    */
   readonly operatorSupplied: boolean;
   /** The same bytes as a value, for a verifier that has to hand them on. */
@@ -345,6 +346,60 @@ export type ResolveVerificationKeyOptions = {
   readonly allowDefaultTrustFile?: boolean;
 };
 
+function pathWithin(root: string, path: string): boolean {
+  const displacement = relative(resolve(root), resolve(path));
+  return (
+    displacement === "" ||
+    (!isAbsolute(displacement) &&
+      displacement !== ".." &&
+      !displacement.startsWith(`..${sep}`))
+  );
+}
+
+const TRUST_FILE_MAX_BYTES = 4096;
+
+/**
+ * Read the public trust anchor without following a leaf symlink and without
+ * buffering an unbounded file. The anchor is public, so this is not a secrecy
+ * check; it is the integrity check that stops a pre-placed link or a huge
+ * state file from turning key resolution into a different file or a memory
+ * denial of service.
+ */
+async function readTrustFile(file: string): Promise<string> {
+  const metadata = await lstat(file);
+  if (metadata.isSymbolicLink())
+    throw new Error(`trust file ${file} must not be a symbolic link`);
+  if (!metadata.isFile() || metadata.nlink !== 1)
+    throw new Error(`trust file ${file} must be one regular file`);
+  if (process.platform !== "win32" && (metadata.mode & 0o022) !== 0)
+    throw new Error(`trust file ${file} must not be writable by group or other users`);
+  const handle = await open(
+    file,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.nlink !== 1)
+      throw new Error(`trust file ${file} must be one regular file`);
+    if (opened.size > TRUST_FILE_MAX_BYTES)
+      throw new Error(`trust file ${file} exceeds the ${TRUST_FILE_MAX_BYTES} byte read limit`);
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for (;;) {
+      const buffer = Buffer.allocUnsafe(Math.min(1024, TRUST_FILE_MAX_BYTES - bytes + 1));
+      const result = await handle.read(buffer, 0, buffer.length, null);
+      if (result.bytesRead === 0) break;
+      bytes += result.bytesRead;
+      if (bytes > TRUST_FILE_MAX_BYTES)
+        throw new Error(`trust file ${file} exceeds the ${TRUST_FILE_MAX_BYTES} byte read limit`);
+      chunks.push(buffer.subarray(0, result.bytesRead));
+    }
+    return Buffer.concat(chunks, bytes).toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Resolve the key a verifier checks with. Returns undefined when nothing is
  * configured: callers must then report integrity without claiming
@@ -376,7 +431,7 @@ export async function resolveVerificationKey(
   if (file !== undefined) {
     let text: string | undefined;
     try {
-      text = await readFile(file, "utf8");
+      text = await readTrustFile(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
         throw new Error(
@@ -385,20 +440,19 @@ export async function resolveVerificationKey(
     }
     if (text !== undefined) {
       const spki = publicKeyFromSpkiBase64(text, file);
-      // The default path is inside the NOMO data tree, the same tree the
-      // signing key lives in, so calling it pinned would claim a separation it
-      // does not have. An explicitly configured path counts as
-      // operator-supplied only when it is somewhere else entirely.
-      const defaultPath = join(
-        options.home ?? env.HOME ?? homedir(),
-        ".nomo",
-        "trust",
-        PINNED_KEY_FILE_NAME,
-      );
+      // Any path inside either NOMO data tree shares the signing key's trust
+      // domain, not only the one default filename. An explicitly configured
+      // path counts as operator-supplied only when it is outside those trees.
+      const home = options.home ?? env.HOME ?? homedir();
+      const insideNomoState = [
+        join(home, DATA_DIR_NAME),
+        join(home, LEGACY_DATA_DIR_NAME),
+        dataDir(home),
+      ].some((root) => pathWithin(root, file));
       return verificationKeyFrom(pinnedKey(spki), spki, {
         source: "trust-file",
         privateMaterial: false,
-        operatorSupplied: resolve(file) !== resolve(defaultPath),
+        operatorSupplied: !insideNomoState,
       });
     }
   }
@@ -511,7 +565,7 @@ export async function pinVerificationKey(
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const existing = devKeyIdFromSpki(publicKeyFromSpkiBase64(await readFile(file, "utf8"), file));
+    const existing = devKeyIdFromSpki(publicKeyFromSpkiBase64(await readTrustFile(file), file));
     if (existing !== keyId)
       throw new Error(
         `a different verification key is already pinned at ${file} (${existing}); remove it deliberately to repin`,

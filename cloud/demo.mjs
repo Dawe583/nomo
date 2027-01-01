@@ -27,13 +27,12 @@ import {
   workspaceTools,
   previewWorkspaceUndo,
 } from "../packages/workbench/src/workspace.ts";
-import { PROJECT_EXEC_TOOL } from "../packages/workbench/src/project-sandbox.ts";
 import { envValue } from "./env.mjs";
 
 /** The public demo has no operator to ask, so it chooses its own configuration
  * and says so in one place. This is the demo's model, not a product default:
  * NOMO ships none, and `/status` reports this value so the UI can show it. */
-export const DEMO_MODEL = "z-ai/glm-5.3-flash";
+export const DEMO_MODEL = "meta/llama-3.3-70b-instruct";
 
 /** The public demo's own tool set.
  *
@@ -42,8 +41,19 @@ export const DEMO_MODEL = "z-ai/glm-5.3-flash";
  * visitor has no operator, no project and no approval, so the demo must not
  * advertise that tool at all: a catalog entry is an offer, and a refused
  * offer still tells a visitor the surface exists. */
-const demoWorkspaceTools = workspaceTools.filter(
-  (tool) => tool.name !== PROJECT_EXEC_TOOL.name,
+/** The public demo offers the managed document surface and nothing else.
+ * The workspace module's list grows with the harness (planning, delegation,
+ * cross-session search, web tools, agent messaging), and every one of those
+ * reaches state a public visitor must not touch, so the demo names the four
+ * document tools it does offer instead of subtracting from a list that will
+ * keep growing. */
+const demoWorkspaceTools = workspaceTools.filter((tool) =>
+  [
+    "nomo_workspace_list",
+    "nomo_workspace_read",
+    "nomo_workspace_write",
+    "nomo_workspace_delete",
+  ].includes(tool.name),
 );
 
 export function demoFailureMessage(error) {
@@ -52,10 +62,10 @@ export function demoFailureMessage(error) {
   if (error instanceof ProviderRequestError) {
     const reason =
       error.status === 429
-        ? "TokenRouter is rate limited (HTTP 429). Try again later."
+        ? "The demo provider is rate limited (HTTP 429). Try again later."
         : [401, 403].includes(error.status)
-          ? `TokenRouter rejected the demo credentials or model access (HTTP ${error.status}). The workspace owner needs to check the demo provider configuration.`
-          : `TokenRouter could not complete the request (HTTP ${error.status}). Try again later.`;
+          ? `The demo provider rejected the credentials or model access (HTTP ${error.status}). The workspace owner needs to check the demo provider configuration.`
+          : `The demo provider could not complete the request (HTTP ${error.status}). Try again later.`;
     return reason + preserved;
   }
   return "The demo could not finish this reply. Try again later." + preserved;
@@ -144,8 +154,8 @@ export function demoRouter(dependencies = {}) {
     const workspace = stored ? storage.decrypt(stored) : createWorkspace();
     return {
       available: true,
-      model: "GLM 5.3 Free",
-      provider: "TokenRouter",
+      model: "Llama 3.3 70B",
+      provider: "NVIDIA NIM",
       status: state.status,
       messages: state.visible,
       files: workspace.files,
@@ -183,7 +193,7 @@ export function demoRouter(dependencies = {}) {
     res.json({
       available: true,
       model: DEMO_MODEL,
-      provider: "tokenrouter",
+      provider: "nvidia",
     }),
   );
   router.post("/start", async (req, res) => {
@@ -340,11 +350,11 @@ export function demoRouter(dependencies = {}) {
                 throw fail("Demo run expired.", 409);
               const input = { id: randomUUID(), name, arguments: args };
               if (
-                name === "void_workspace_write" ||
-                name === "void_workspace_delete"
+                name === "nomo_workspace_write" ||
+                name === "nomo_workspace_delete"
               ) {
                 if (
-                  name === "void_workspace_write" &&
+                  name === "nomo_workspace_write" &&
                   (typeof args.content !== "string" ||
                     args.content.length > 16000)
                 )
@@ -378,7 +388,7 @@ export function demoRouter(dependencies = {}) {
           });
           state.visible.push({
             role: "tool",
-            content: name.replace("void_workspace_", "Document "),
+            content: name.replace("nomo_workspace_", "Document "),
           });
         }
         if (turn === 2)

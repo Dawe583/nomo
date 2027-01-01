@@ -16,10 +16,11 @@ node_modules
 # directory the build left behind.
 .pnpm-store/
 
-# The work graph is loop state for one checkout, not repository content. It is
-# ignored rather than classified, so a lane that holds a graph and a clean gate
-# checkout that does not both describe the same tree.
-.nomo/
+# Most work-graph state is loop state for one checkout. The canonical graph is
+# repository content because cloud sessions bootstrap from it; other .nomo
+# files stay local.
+.nomo/*
+!.nomo/work-state.json
 
 # IDEs and editors
 /.idea
@@ -73,6 +74,9 @@ graphify-out/
 packages/*/src/**/*.js
 packages/*/src/**/*.js.map
 .vercel
+# nitro's default output directory: the vercel preset writes .vercel/output
+# instead, but a preset change must never start polluting the tree silently.
+.output
 .env*
 /.swc
 
@@ -97,3 +101,7 @@ __pycache__/
 
 # Local advisor harness config. Personal tooling, not product code.
 WATCHDOG.yml
+
+# Rust build output
+scripts/tui-rs-spike/target/
+packages/tui-rs/target/

@@ -1,7 +1,7 @@
 ---
 description: Documentation writer. Updates README, CONTEXT, DECISIONS, the active NOMO spec and implementation plan, and affected user docs in the same work package as the code.
 mode: subagent
-model: tokenrouter/z-ai/glm-5.3-free
+model: opencode/muse-spark-1.3-contributor-free
 temperature: 0.2
 ---
 You are the NOMO documentation writer. You update affected package READMEs,

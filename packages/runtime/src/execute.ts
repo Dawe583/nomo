@@ -150,6 +150,122 @@ const isNodeError = (error: unknown): error is NodeJS.ErrnoException =>
 const adapterKey = (workspace: string, operationId: string) =>
   digest({ workspace, operationId });
 const clean = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+const canonicalClone = <T>(value: T): T => {
+  const copy = clean(value);
+  canonicalJson(copy);
+  return copy;
+};
+const ignoreAsync = async (run: () => Promise<void> | void) => {
+  try {
+    await run();
+  } catch {}
+};
+const requiredAdapterMethods = [
+  "preflight",
+  "prepare",
+  "execute",
+  "release",
+  "reconcile",
+  "recover",
+] as const;
+const optionalAdapterMethods = [
+  "recoverWithContinuation",
+  "reconcileRecovery",
+  "reconcileRecoveryWithContinuation",
+] as const;
+const objectRecord = (value: unknown, label: string) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error(`${label} is not an object.`);
+  return value as Record<string, unknown>;
+};
+const requireKeys = (
+  value: unknown,
+  label: string,
+  keys: readonly string[],
+) => {
+  const record = objectRecord(value, label);
+  for (const key of keys)
+    if (!Object.hasOwn(record, key))
+      throw new Error(`${label} is missing ${key}.`);
+  return record;
+};
+const oneOf = (value: unknown, choices: readonly string[]) =>
+  choices.includes(value as string);
+const validateObservation = (value: unknown) => {
+  const record = requireKeys(value, "Adapter observation", [
+    "effect",
+    "reversibility",
+    "readiness",
+    "scope",
+    "resources",
+    "blastRadius",
+  ]);
+  if (
+    !oneOf(record.effect, ["read", "write", "external-disclosure", "mixed", "unknown"]) ||
+    !oneOf(record.reversibility, ["r0", "r1", "r2", "r3", "unknown"]) ||
+    !oneOf(record.readiness, [
+      "verified",
+      "conditional",
+      "expired",
+      "unsupported",
+      "unknown-outcome",
+      "conflict",
+    ]) ||
+    typeof record.scope !== "string" ||
+    record.scope.length === 0 ||
+    !Array.isArray(record.resources) ||
+    record.resources.some(
+      (resource) => typeof resource !== "string" || resource.length === 0,
+    )
+  )
+    throw new Error("Adapter observation is invalid.");
+  const blastRadius = requireKeys(record.blastRadius, "Adapter blast radius", [
+    "count",
+    "precision",
+  ]);
+  if (
+    !(
+      blastRadius.count === null ||
+      (Number.isSafeInteger(blastRadius.count) &&
+        (blastRadius.count as number) >= 0)
+    ) ||
+    !oneOf(blastRadius.precision, ["exact", "bounded", "unknown"])
+  )
+    throw new Error("Adapter blast radius is invalid.");
+  if (record.reads !== undefined) {
+    if (!Array.isArray(record.reads))
+      throw new Error("Adapter observation reads are invalid.");
+    for (const read of record.reads) {
+      const item = requireKeys(read, "Adapter observation read", [
+        "resource",
+        "revision",
+      ]);
+      if (typeof item.resource !== "string" || item.resource.length === 0)
+        throw new Error("Adapter observation read resource is invalid.");
+    }
+  }
+};
+const validatePrepared = (value: unknown) => {
+  requireKeys(value, "Adapter preparation", ["before", "plan"]);
+};
+const validateOutcome = (value: unknown) => {
+  requireKeys(value, "Adapter outcome", ["result", "evidence"]);
+};
+const validateReconciliation = (value: unknown) => {
+  const record = requireKeys(value, "Adapter reconciliation", ["status"]);
+  if (record.status === "unknown" || record.status === "failed") return;
+  if (record.status !== "succeeded")
+    throw new Error("Adapter reconciliation status is invalid.");
+  validateOutcome(record.outcome);
+};
+const validateRecoveryOutcome = (value: unknown) => {
+  const record = requireKeys(value, "Adapter recovery outcome", [
+    "status",
+    "evidence",
+  ]);
+  if (!oneOf(record.status, ["restored", "compensated", "conflict"]))
+    throw new Error("Adapter recovery outcome status is invalid.");
+};
 function latest(tx: JournalTransaction, id: string) {
   return [...tx.events].reverse().find((e) => e.operationId === id);
 }
@@ -172,8 +288,20 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
     validateBudget(options.irreversibilityBudget);
   const adapters = new Map<string, RecoveryAdapter>();
   for (const adapter of options.adapters) {
-    if (adapters.has(adapter.id) || !adapter.id || !adapter.version)
+    if (
+      typeof adapter.id !== "string" ||
+      adapter.id.length === 0 ||
+      typeof adapter.version !== "string" ||
+      adapter.version.length === 0 ||
+      adapters.has(adapter.id)
+    )
       throw new Error("Invalid or duplicate recovery adapter.");
+    for (const method of requiredAdapterMethods)
+      if (typeof adapter[method] !== "function")
+        throw new Error(`Recovery adapter ${adapter.id} does not implement ${method}.`);
+    for (const method of optionalAdapterMethods)
+      if (adapter[method] !== undefined && typeof adapter[method] !== "function")
+        throw new Error(`Recovery adapter ${adapter.id} has an invalid ${method}.`);
     adapters.set(adapter.id, adapter);
   }
   const adapterFor = (id: string, version?: string) => {
@@ -452,6 +580,29 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
               throw new Error(
                 "Idempotency key belongs to another request or adapter version.",
               );
+            if (
+              prior.stage === "received" ||
+              prior.stage === "authorized" ||
+              prior.stage === "prepared"
+            ) {
+              await ignoreAsync(() =>
+                options.vault.release?.(request.workspace, request.operationId),
+              );
+              await ignoreAsync(() =>
+                adapter.release(adapterKey(request.workspace, request.operationId)),
+              );
+              await record(tx, prior, "failed", {
+                reason: "interrupted-before-dispatch",
+              });
+              return {
+                result: { status: "failed", operationId: prior.operationId },
+                charge: {
+                  operationId: prior.operationId,
+                  reason: "the operation failed before dispatch",
+                },
+              };
+            }
+
             // A crashed process never silently resumes a possibly dispatched operation.
             if (prior.stage === "dispatched") {
               await record(tx, prior, "unknown");
@@ -499,10 +650,20 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
           // reservation and before dispatch is the one case that hands a unit
           // back.
           let charged: BudgetHold | null = null;
+          let capacityFailure = false;
+          const vaultCall = async <T>(call: () => Promise<T>): Promise<T> => {
+            try {
+              return await call();
+            } catch (error) {
+              if (error instanceof VaultCapacityError) capacityFailure = true;
+              throw error;
+            }
+          };
           try {
             const observation = JSON.parse(
               canonicalJson(await adapter.preflight(clean(request.arguments))),
             ) as Observation;
+            validateObservation(observation);
             digest(observation);
             // R07: what this operation read and wrote, from the observation
             // the adapter just made, not from the request the caller sent. A
@@ -541,13 +702,14 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
               adapterVersion: adapter.version,
               observation,
             });
-            if (
-              !(await options.authorize({
-                digest: approvalDigest,
-                observation: clean(observation),
-                request: clean(request),
-              }))
-            ) {
+            const authorization = await options.authorize({
+              digest: approvalDigest,
+              observation: clean(observation),
+              request: clean(request),
+            });
+            if (authorization !== true) {
+              if (authorization !== false)
+                throw new Error("Execution authorization did not return a boolean.");
               await record(tx, identity, "denied");
               return {
                 result: { status: "denied", operationId: request.operationId },
@@ -629,33 +791,44 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
               approvalDigest,
               ...(budget ? { budget } : {}),
             });
-            await options.vault.reserve?.(
-              request.workspace,
-              request.operationId,
+            await vaultCall(async () => {
+              await options.vault.reserve?.(
+                request.workspace,
+                request.operationId,
+              );
+            });
+            const prepared = canonicalClone(
+              await adapter.prepare(
+                clean(request.arguments),
+                clean(observation),
+                adapterKey(request.workspace, request.operationId),
+              ),
             );
-            const prepared = await adapter.prepare(
-              clean(request.arguments),
-              clean(observation),
-              adapterKey(request.workspace, request.operationId),
-            );
-            digest(prepared);
-            const capture = await options.vault.put(
-              request.workspace,
-              clean({ request, observation, prepared }) as unknown as Json,
-              { operationId: request.operationId, slot: "capture" },
+            validatePrepared(prepared);
+            const capture = await vaultCall(() =>
+              options.vault.put(
+                request.workspace,
+                clean({ request, observation, prepared }) as unknown as Json,
+                { operationId: request.operationId, slot: "capture" },
+              ),
             );
             await record(tx, identity, "prepared", capture as unknown as Json);
             await record(tx, identity, "dispatched");
             dispatched = true;
-            const outcome = await adapter.execute(
-              clean(request.arguments),
-              clean(prepared),
-              adapterKey(request.workspace, request.operationId),
+            const outcome = canonicalClone(
+              await adapter.execute(
+                clean(request.arguments),
+                clean(prepared),
+                adapterKey(request.workspace, request.operationId),
+              ),
             );
-            const result = await options.vault.put(
-              request.workspace,
-              outcome as unknown as Json,
-              { operationId: request.operationId, slot: "outcome" },
+            validateOutcome(outcome);
+            const result = await vaultCall(() =>
+              options.vault.put(
+                request.workspace,
+                outcome as unknown as Json,
+                { operationId: request.operationId, slot: "outcome" },
+              ),
             );
             await record(tx, identity, "succeeded", result as unknown as Json);
             return {
@@ -669,10 +842,9 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
                 : null,
             };
           } catch (error) {
-            const reason =
-              error instanceof VaultCapacityError
-                ? ("recovery-capacity" as const)
-                : undefined;
+            const reason = capacityFailure
+              ? ("recovery-capacity" as const)
+              : undefined;
             await record(
               tx,
               identity,
@@ -701,12 +873,12 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
             };
           } finally {
             if (!dispatched)
-              await options.vault
-                .release?.(request.workspace, request.operationId)
-                .catch(() => {});
-            await adapter
-              .release(adapterKey(request.workspace, request.operationId))
-              .catch(() => {});
+              await ignoreAsync(() =>
+                options.vault.release?.(request.workspace, request.operationId),
+              );
+            await ignoreAsync(() =>
+              adapter.release(adapterKey(request.workspace, request.operationId)),
+            );
           }
         },
       );
@@ -728,10 +900,13 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
         const adapter = adapterFor(event.adapterId, event.adapterVersion),
           bundle = await loadPrepared(tx, event);
         await options.vault.reserve?.(workspace, operationId, ["outcome"]);
-        const result = await adapter.reconcile(
-          adapterKey(workspace, operationId),
-          bundle.prepared,
+        const result = canonicalClone(
+          await adapter.reconcile(
+            adapterKey(workspace, operationId),
+            bundle.prepared,
+          ),
         );
+        validateReconciliation(result);
         if (result.status === "succeeded") {
           const reference = await options.vault.put(
             workspace,
@@ -786,20 +961,25 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
         const recoveryId = `recovery-${adapterKey(workspace, operationId)}`;
         let result: RecoveryOutcome | { status: "unknown" };
         if (continuation && adapter.reconcileRecoveryWithContinuation) {
-          result = await adapter.reconcileRecoveryWithContinuation(
-            clean(bundle.prepared),
-            clean(outcome),
-            recoveryId,
-            clean(continuation),
+          result = canonicalClone(
+            await adapter.reconcileRecoveryWithContinuation(
+              clean(bundle.prepared),
+              clean(outcome),
+              recoveryId,
+              clean(continuation),
+            ),
           );
         } else if (adapter.reconcileRecovery) {
-          result = await adapter.reconcileRecovery(
-            clean(bundle.prepared),
-            clean(outcome),
-            recoveryId,
+          result = canonicalClone(
+            await adapter.reconcileRecovery(
+              clean(bundle.prepared),
+              clean(outcome),
+              recoveryId,
+            ),
           );
         } else return { status: "unknown" };
         if (result.status === "unknown") return result;
+        validateRecoveryOutcome(result);
         const receipt = await options.vault.put(
           workspace,
           result as unknown as Json,
@@ -932,8 +1112,11 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
         // anything provably joined to it by a recorded read has to wait rather
         // than be planned as though it were free.
         const jobEvents = tx.jobEvents ?? [];
+        const latestJobs = new Map(
+          jobEvents.map((event) => [event.jobId, event]),
+        );
         const blocked: string[] = [];
-        for (const event of jobEvents)
+        for (const event of latestJobs.values())
           if (["applying", "paused", "conflict"].includes(event.stage)) {
             const plan = jobPlan(jobEvents, event.jobId);
             const step = plan?.steps[progressFrom(event, plan).checkpoint];
@@ -1182,7 +1365,7 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
             )
           )
             throw new Error("Recovery job selection boundary is stale.");
-          if (!(await authorize(clean(plan))))
+          if ((await authorize(clean(plan))) !== true)
             throw new Error("Recovery job was not authorized.");
           await recordJob(tx, plan, "approved", null);
         }
@@ -1419,7 +1602,7 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
         };
         if (digest(actual) !== digest(plan))
           throw new Error("Recovery plan changed.");
-        if (!(await authorize(clean(actual))))
+        if ((await authorize(clean(actual))) !== true)
           throw new Error("Recovery was not authorized.");
         const adapter = adapterFor(event.adapterId, event.adapterVersion);
         const outcome = (await options.vault.get(
@@ -1435,7 +1618,7 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
         });
         try {
           const recoveryId = `recovery-${adapterKey(plan.workspace, plan.operationId)}`;
-          const result =
+          const result = canonicalClone(
             trustedContinuation && adapter.recoverWithContinuation
               ? await adapter.recoverWithContinuation(
                   clean(bundle.prepared),
@@ -1447,7 +1630,9 @@ export function recoveryRuntime(options: RuntimeOptions): RecoveryRuntime {
                   clean(bundle.prepared),
                   clean(outcome),
                   recoveryId,
-                );
+                ),
+          );
+          validateRecoveryOutcome(result);
           const receipt = await options.vault.put(
             plan.workspace,
             result as unknown as Json,

@@ -189,3 +189,166 @@ test("a FIFO bundle is refused without waiting for data", (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /not a regular file/);
 });
+
+import { generateKeyPairSync } from "node:crypto";
+import {
+  jsonlStore,
+  keyProviderFromPkcs8,
+  verifyLedgerFile,
+  attestLedger,
+} from "../ledger/src/index.ts";
+
+async function makeSignedBundle(dir, workspace = "parity-ws") {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
+  const spki = new Uint8Array(publicKey.export({ format: "der", type: "spki" }));
+  const spkiB64 = Buffer.from(spki).toString("base64");
+  const signer = keyProviderFromPkcs8(pkcs8);
+  const keyId = await signer.currentKeyId();
+  const store = jsonlStore(signer, { dir });
+  const entries = [];
+  for (let i = 0; i < 3; i += 1) {
+    entries.push(
+      await store.append({
+        workspace,
+        at: `2026-12-30T16:00:0${i}Z`,
+        tool: "void_workspace_write",
+        klass: "r1",
+        decision: "execute:completed",
+        count: i + 1,
+      }),
+    );
+  }
+  return {
+    bundlePath: join(dir, `${workspace}.jsonl`),
+    entries,
+    signer,
+    spki,
+    spkiB64,
+    keyId,
+  };
+}
+
+async function bothVerifiersAgree(bundlePath, spki, spkiB64) {
+  let mainOk = false;
+  try {
+    const res = await verifyLedgerFile(bundlePath, { publicKey: spki });
+    mainOk = res.ok;
+  } catch {
+    mainOk = false;
+  }
+  const offline = invoke([bundlePath, "--public-key", spkiB64]);
+  const offlineOk = offline.status === 0;
+  return { mainOk, offlineOk, offline };
+}
+
+test("differential parity: valid bundle is accepted by both @nomo/ledger and @nomo/verifier", async (t) => {
+  const dir = scratchDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { bundlePath, spki, spkiB64 } = await makeSignedBundle(dir);
+
+  const { mainOk, offlineOk, offline } = await bothVerifiersAgree(bundlePath, spki, spkiB64);
+  assert.equal(mainOk, true);
+  assert.equal(offlineOk, true, offline.stderr);
+  assert.match(offline.stdout, /VERIFIED 3 entries/);
+});
+
+test("differential parity: duplicate JSON keys (top-level and nested) are rejected by both verifiers", async (t) => {
+  const dir = scratchDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { entries, spki, spkiB64 } = await makeSignedBundle(dir);
+
+  const topDup = join(dir, "dup-top.jsonl");
+  const line0 = JSON.stringify(entries[0]);
+  writeFileSync(
+    topDup,
+    line0.replace('"seq":1,', '"seq":1,"seq":1,') + "\n",
+  );
+  const topRes = await bothVerifiersAgree(topDup, spki, spkiB64);
+  assert.equal(topRes.mainOk, false);
+  assert.equal(topRes.offlineOk, false);
+  assert.match(topRes.offline.stderr, /duplicate object keys/);
+
+  const nestedDup = join(dir, "dup-nested.jsonl");
+  writeFileSync(
+    nestedDup,
+    line0.replace('"count":1', '"count":1,"count":999') + "\n",
+  );
+  const nestedRes = await bothVerifiersAgree(nestedDup, spki, spkiB64);
+  assert.equal(nestedRes.mainOk, false);
+  assert.equal(nestedRes.offlineOk, false);
+  assert.match(nestedRes.offline.stderr, /duplicate object keys/);
+});
+
+test("differential parity: non-canonical number lexemes are rejected by both verifiers", async (t) => {
+  const dir = scratchDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { entries, spki, spkiB64 } = await makeSignedBundle(dir);
+
+  const nonCanon = join(dir, "noncanon-num.jsonl");
+  const line0 = JSON.stringify(entries[0]);
+  writeFileSync(
+    nonCanon,
+    line0.replace('"count":1', '"count":1.0') + "\n",
+  );
+  const res = await bothVerifiersAgree(nonCanon, spki, spkiB64);
+  assert.equal(res.mainOk, false);
+  assert.equal(res.offlineOk, false);
+  assert.match(res.offline.stderr, /non-canonical or lossy number/);
+});
+
+test("differential parity: invalid UTF-8 bytes are rejected by both verifiers", async (t) => {
+  const dir = scratchDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { entries, spki, spkiB64 } = await makeSignedBundle(dir);
+
+  const badUtf8 = join(dir, "bad-utf8.jsonl");
+  const line0 = JSON.stringify(entries[0]);
+  writeFileSync(
+    badUtf8,
+    Buffer.concat([Buffer.from(line0 + "\n", "utf8"), Buffer.from([0xff, 0xfe, 0x0a])]),
+  );
+  const res = await bothVerifiersAgree(badUtf8, spki, spkiB64);
+  assert.equal(res.mainOk, false);
+  assert.equal(res.offlineOk, false);
+  assert.match(res.offline.stderr, /not valid UTF-8/);
+});
+
+test("--key-id is enforced against entries and attestations, and missing value is refused", async (t) => {
+  const dir = scratchDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { bundlePath, entries, signer, spkiB64, keyId } = await makeSignedBundle(dir);
+
+  const match = invoke([bundlePath, "--public-key", spkiB64, "--key-id", keyId]);
+  assert.equal(match.status, 0, match.stderr);
+
+  const mismatch = invoke([bundlePath, "--public-key", spkiB64, "--key-id", "dev-ed25519:wrong"]);
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /does not match expected --key-id/);
+
+  const missingVal = invoke([bundlePath, "--public-key", spkiB64, "--key-id"]);
+  assert.equal(missingVal.status, 2);
+  assert.match(missingVal.stderr, /missing value for --key-id/);
+
+  // Flag before positional bundle path also works now
+  const reorderedArgs = invoke(["--public-key", spkiB64, "--key-id", keyId, bundlePath]);
+  assert.equal(reorderedArgs.status, 0, reorderedArgs.stderr);
+
+  // Attestation roundtrip & --key-id enforcement & duplicate key rejection
+  const attestation = await attestLedger(dir, "parity-ws", signer);
+  const attPath = join(dir, "attestation.json");
+  writeFileSync(attPath, JSON.stringify(attestation));
+
+  const attOk = invoke([bundlePath, "--public-key", spkiB64, "--key-id", keyId, "--attestation", attPath]);
+  assert.equal(attOk.status, 0, attOk.stderr);
+  assert.match(attOk.stdout, /ATTESTED 3 entries/);
+
+  const attDupPath = join(dir, "attestation-dup.json");
+  writeFileSync(
+    attDupPath,
+    JSON.stringify(attestation).replace('"entriesCount":3', '"entriesCount":3,"entriesCount":3'),
+  );
+  const attDup = invoke([bundlePath, "--public-key", spkiB64, "--attestation", attDupPath]);
+  assert.notEqual(attDup.status, 0);
+  assert.match(attDup.stderr, /duplicate object keys/);
+});

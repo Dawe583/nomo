@@ -43,13 +43,14 @@ const fixture = createServer(async (req, res) => {
     for await (const chunk of req) raw += chunk;
     const input = JSON.parse(raw);
     turns++;
-    const tool = input.tools.find(item => item.function.description.startsWith('void_workspace_write:'));
+    const tool = input.tools.find(item => item.function.description.startsWith('nomo_workspace_write:'));
     assert.ok(tool);
     const message = input.messages.at(-1).role === 'tool'
       ? { role: 'assistant', content: `No document was created. ${secret}` }
       : { role: 'assistant', content: null, tool_calls: [{ id: 'managed-write', type: 'function', function: { name: tool.function.name, arguments: JSON.stringify({ path: 'notes/plan.md', content: 'Managed cloud document.' }) } }] };
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message }] }));
+    const finish_reason = message.tool_calls ? 'tool_calls' : 'stop';
+    res.end(JSON.stringify({ choices: [{ message, finish_reason }] }));
   } catch {
     res.writeHead(500); res.end('Provider fixture assertion failed.');
   }
@@ -69,13 +70,18 @@ try {
   };
   assert.equal((await fetch(`${origin}/api/sessions/${id}/workspace`)).status, 401);
   await write(OPERATOR_OWNER, `session:${id}`, { id, workspace, createdAt: new Date().toISOString(), model: 'fixture-managed', status: 'running', events: [], messages: [{ role: 'user', content: 'Create a managed document.' }], tools: workspaceTools.map(tool => ({ ...tool, builtin: true })), provider: { secret: encrypt({ baseUrl: providerUrl, apiKey: secret }) }, generation: 1, turn: 0, queue: [] });
-  assert.equal(await advance(OPERATOR_OWNER, id, 1), 'next');
+  const firstAdvance = await advance(OPERATOR_OWNER, id, 1);
+  if (firstAdvance !== 'next') {
+    const failed = await read(OPERATOR_OWNER, `session:${id}`);
+    console.error('first advance diagnostics', JSON.stringify(failed?.events?.slice(-4)));
+  }
+  assert.equal(firstAdvance, 'next');
   assert.equal(await advance(OPERATOR_OWNER, id, 1), 'wait');
   const pending = await read(OPERATOR_OWNER, `session:${id}`);
   assert.equal(await read(OPERATOR_OWNER, `workspace:${id}`), undefined);
   const hold = await read(OPERATOR_OWNER, `hold:${pending.pending.id}`);
   assert.equal((await api(`/api/approvals/${hold.holdId}/decision`, 'POST', {
-    kind: 'denied', token: hold.decisionToken,
+    kind: 'denied', token: hold.decisionToken, reason: 'managed cloud fixture denial',
   })).status, 200);
   assert.equal(await advance(OPERATOR_OWNER, id, 1), 'next');
   assert.equal(await advance(OPERATOR_OWNER, id, 1), 'next');
@@ -118,7 +124,7 @@ try {
   assert.deepEqual(decrypt(await read(OPERATOR_OWNER, `workspace:${id}`)).files, {});
   const after = await ledger(OPERATOR_OWNER, workspace);
   assert.equal(after.result.ok, true);
-  assert.equal(after.entries.filter(entry => entry.body.tool === 'void_workspace_undo').length, 1);
+  assert.equal(after.entries.filter(entry => entry.body.tool === 'nomo_workspace_undo').length, 1);
   assert.equal((await api(path, 'POST', { confirm: operation.id })).status, 200);
   assert.equal((await ledger(OPERATOR_OWNER, workspace)).entries.length, after.entries.length);
   assert.equal((await api(`/api/sessions/${id}/workspace`)).body.workspace.operations.length, 2);

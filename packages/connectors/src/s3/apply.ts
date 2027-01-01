@@ -89,6 +89,16 @@ async function restore(store: SnapshotStore, client: S3Client, input: ApplyResto
   });
 
   if (input.capturedEtag !== undefined && current?.etag !== undefined && current.etag !== input.capturedEtag) {
+    // An etag mismatch already proves drift, but the content digests in the
+    // evidence must be measured, never assumed. When the read carried no body
+    // there is no current content digest, and reporting the hash of an empty
+    // object instead would fabricate a measurement the system never made.
+    if (current.body === undefined) {
+      return {
+        applied: [],
+        refused: [{ stepId: input.stepId, reason: "drift", changed: [] }],
+      };
+    }
     return {
       applied: [],
       refused: [{
@@ -99,12 +109,16 @@ async function restore(store: SnapshotStore, client: S3Client, input: ApplyResto
           key: { bucket: input.call.bucket, key: input.call.key },
           field: "etag",
           capturedDigest: input.reference.digest,
-          currentDigest: current.body === undefined ? sha256(new Uint8Array()) : sha256(current.body),
+          currentDigest: sha256(current.body),
         }],
       }],
     };
   }
-  if (current !== undefined && input.capturedEtag === undefined) {
+  // An equal or missing etag is not content equality: some S3-compatible
+  // endpoints do not make the etag a byte digest. Once the mismatch branch
+  // above has run, every remaining current object still has to pass the
+  // measured byte comparison before a restore may overwrite it.
+  if (current !== undefined) {
     if (current.body === undefined) {
       return {
         applied: [],
@@ -131,6 +145,16 @@ async function restore(store: SnapshotStore, client: S3Client, input: ApplyResto
   }
 
   const bytes = await store.get(input.reference);
+  // The store interface does not promise digest verification, so the inverse
+  // verifies the before-image itself before it may write anything: a corrupt
+  // or hostile snapshot store must never choose the bytes this restore puts
+  // into the bucket while the receipt names the captured digest.
+  if (sha256(bytes) !== input.reference.digest) {
+    return {
+      applied: [],
+      refused: [{ stepId: input.stepId, reason: "verification_unavailable", changed: [] }],
+    };
+  }
   try {
     await restoreObject(client, input.call, { bytes, etag: input.capturedEtag, ...(current?.etag ? { ifMatch: current.etag } : { ifNoneMatch: "*" }) });
   } catch (error) {

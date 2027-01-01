@@ -1,5 +1,15 @@
 # TUI harness map, evidence for "Surface the harness in the TUI"
 
+> Historical reconnaissance, written 2026-10-05. Every count and the tab
+> list below are that day's snapshot and are known to be outdated:
+> `workspace.ts` is now about 16.8k lines and `WORKSPACE_TABS` has 13 entries
+> with no `overview` (chat, sessions, runs, documents, ledger, approvals,
+> policy, tools, mcp, status, models, usage, help), while the block below
+> still shows the 11-tab list including `overview`. Current source is
+> authoritative. For the completed
+> TypeScript TUI track see `docs/plans/2026-11-26-tui-upgrade-completion.md`;
+> for the operator surface see `docs/TUI-WORKSPACE.md`.
+
 Reconnaissance only. Every claim carries a `file.ts:line` citation. Anything not
 verifiable from the source is marked **unverified**. Where a comment, a doc or a
 test contradicts the code, both are quoted.
@@ -26,8 +36,8 @@ and the barrel `packages/cli/src/tui/index.ts:1-11`.
 | `layout.ts` | 349 | `sanitizeText` (`:19`), `visibleLength` (`:77`), `fit` (`:83`), `unifiedDiff`, `renderHunkSelection`. |
 | `theme.ts` | 126 | `NOMO_PALETTE` (`:7`), class/decision markers (`:27`, `:34`), `paint` (`:87`). |
 | `types.ts` | 143 | `ReversibilityClass`, `CallDecision`, `PipelineStage`, the render model. |
-| `caps.ts` | 71 | `detectCapabilities` (`:13`); the only TTY/env reader. |
-| `brand.ts` | 28 | `brandHeader` (`:16`); rasterizes the aperture mark to half blocks. |
+| `caps.ts` | 71 | `detectCapabilities` (`:13`); reads TTY/env for capability detection; `NOMO_TUI_COLOR` read separately in `workspace-runner.ts` and `config.ts`, `NOMO_TUI_*` prefs in `workspace.ts`. |
+| `brand.ts` | 28 | `brandHeader`; renders the six-by-six NOMO grid mark as terminal cells. |
 | `watch.ts` | 424 | `renderWatchFrame` (`:284`), `DiffScreenWriter` (`:379`); the alternate-screen watch surface. |
 | `views.ts` | 118 | `renderHelp` (`:9`), `renderReplayPreview` (`:38`), `renderLedgerVerification` (`:79`). |
 | `modal.ts` | 182 | `renderHoldPrompt` (`:5`), `promptForHold` (`:79`); the blocking-hold keypress. |

@@ -91,7 +91,10 @@ function parsePairingBody(
   const label = record.label ?? "companion device";
   if (typeof label !== "string" || !plainLabel(label)) return null;
   const requested = record.scopes ?? readOnlyScopes;
-  if (!Array.isArray(requested) || requested.length > 2) return null;
+  // An empty scope list is refused rather than paired: the registry contract
+  // rejects a scopeless record on load, so minting one here would poison the
+  // store for every later authentication.
+  if (!Array.isArray(requested) || requested.length === 0 || requested.length > 2) return null;
   const granted: CompanionScope[] = [];
   for (const scope of requested) {
     // The write scope is the operator's decision, never the caller's. Without

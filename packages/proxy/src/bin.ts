@@ -29,7 +29,7 @@ import {
   type LegacyCaptureEvidence,
   type LegacyProxyBinding,
 } from "./forward/legacy-binding.ts";
-import { interceptCall } from "./forward/tools.ts";
+import { interceptCall, LegacyCaptureRefusalError } from "./forward/tools.ts";
 import type {
   InterceptedCall,
   JsonRpcError,
@@ -43,6 +43,7 @@ import type {
   JsonRpcNotification,
   JsonRpcRequest,
 } from "./rpc.ts";
+import { LEGACY_BINDING_NAMES } from "./legacy-root.ts";
 import { relayNotification } from "./relay/notifications.ts";
 import { relayServerRequest, relayServerResponse } from "./relay/requests.ts";
 import type { JsonRpcResponse } from "./relay/requests.ts";
@@ -95,10 +96,12 @@ export type ProxyOptions = {
   readonly onHold?: (queue: HoldQueue) => void | (() => void);
   /** Optional synchronous check immediately before forwarding an agent tool call. */
   readonly beforeToolDispatch?: (requestId: JsonRpcId) => void;
-  /** Ledger directory for the dev tier store. Required for the fail-closed posture. */
+  /** Ledger directory for the dev tier store; fail-closed also accepts ledgerStore. */
   readonly ledgerDir?: string;
   /** Optional signer for an embedded proxy; defaults to the development key. */
   readonly keyProvider?: KeyProvider;
+  /** Optional precomposed ledger store for hosts that must share one append queue with a binding. */
+  readonly ledgerStore?: LedgerStore<unknown, JsonlEntry, JsonlReceipt>;
   readonly workspace?: string;
   /**
    * WP-R02 capture gate for the legacy proxy path. Defaults to an envelope
@@ -108,6 +111,13 @@ export type ProxyOptions = {
   readonly legacyCapture?: (call: InterceptedCall) => Promise<unknown>;
   /** Optional durable host binding for explicitly supported legacy tools. */
   readonly legacyBinding?: LegacyBindingResolver;
+  /**
+   * In fail-closed mode, refuse a recoverable legacy tool when this host has
+   * no durable connector binding for it. Hosts that allow envelope-only
+   * capture leave this off; the standalone binary turns it on because it has
+   * no connector wiring.
+   */
+  readonly refuseUnboundLegacyBindings?: boolean;
   readonly upstreamSpawn?: (events: UpstreamEvents) => UpstreamProcess;
   readonly input?: AsyncIterable<string>;
   readonly output?: (line: string) => void;
@@ -121,6 +131,15 @@ export type ProxyOptions = {
    * bound. Past the cap, further lines are dropped with one named refusal.
    */
   readonly maxInflightUpstreamMessages?: number;
+  /**
+   * Cap for unanswered requests in either direction. Every forwarded request
+   * holds a session row until its response arrives, so a peer that reads
+   * everything and answers nothing - or an upstream flooding server-originated
+   * requests the agent never answers - would grow those rows without bound.
+   * Past the cap a new agent request is refused busy and a new server request
+   * is dropped with one named refusal.
+   */
+  readonly maxUnansweredRequests?: number;
   readonly outboundMaxBytes?: number;
   readonly shutdownSignals?: ProxyShutdownSignals | false;
 };
@@ -135,6 +154,10 @@ const INVALID_REQUEST = -32600;
 const INTERNAL_ERROR = -32603;
 const REQUEST_CANCELLED = -32800;
 const DEFAULT_MAX_INFLIGHT_UPSTREAM_MESSAGES = 512;
+// Unanswered-request rows share the same order of magnitude: a live session
+// never legitimately pipelines hundreds of requests with no response coming
+// back in either direction.
+const DEFAULT_MAX_UNANSWERED_REQUESTS = 512;
 // Bound agent-side tool work independently of upstream response buffering.
 const DEFAULT_MAX_PENDING_TOOL_CALLS = 16;
 const SERVER_BUSY = -32000;
@@ -151,6 +174,11 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     options.maxInflightUpstreamMessages ?? DEFAULT_MAX_INFLIGHT_UPSTREAM_MESSAGES;
   if (!Number.isSafeInteger(maxInflightUpstreamMessages) || maxInflightUpstreamMessages < 1) {
     throw new RangeError("maxInflightUpstreamMessages must be a positive safe integer");
+  }
+  const maxUnansweredRequests =
+    options.maxUnansweredRequests ?? DEFAULT_MAX_UNANSWERED_REQUESTS;
+  if (!Number.isSafeInteger(maxUnansweredRequests) || maxUnansweredRequests < 1) {
+    throw new RangeError("maxUnansweredRequests must be a positive safe integer");
   }
   // The default stdout writer is drain aware: when a valid notification flood
   // leaves more than the queue cap unflushed, the line is refused with a named
@@ -181,11 +209,15 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     writeError(`startup failed: ${errorMessage(error)}`);
     throw error;
   }
-  if (options.posture === "fail-closed" && options.ledgerDir === undefined) {
+  if (
+    options.posture === "fail-closed" &&
+    options.ledgerDir === undefined &&
+    options.ledgerStore === undefined
+  ) {
     // The fail-closed posture promises every decided call leaves a ledger
-    // record. Without a ledger directory that promise cannot be kept, so the
+    // record. Without either store input that promise cannot be kept, so the
     // proxy refuses at startup instead of crashing on the first tools/call.
-    throw new Error("fail-closed posture requires a ledger directory");
+    throw new Error("fail-closed posture requires a ledger store or ledger directory");
   }
   const session = new Session();
   const queue = new HoldQueue();
@@ -195,11 +227,11 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
   // the posture promises that a call without a ledger record never forwards.
   const ledgerStore:
     LedgerStore<unknown, JsonlEntry, JsonlReceipt> | undefined =
-    options.ledgerDir === undefined
+    options.ledgerStore ?? (options.ledgerDir === undefined
       ? undefined
       : jsonlStore(options.keyProvider ?? (await devKeyProvider()), {
           dir: options.ledgerDir,
-        });
+        }));
   let resolveUpstreamClosed: () => void = () => {};
   const upstreamClosed = new Promise<void>((resolve) => {
     resolveUpstreamClosed = resolve;
@@ -219,10 +251,20 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       readonly evidence: LegacyCaptureEvidence;
     }
   >();
+  // Lifetime invariant: an entry names an upstream id whose legacy outcome
+  // was recorded unknown while a response may still arrive, and it exists
+  // only to drop that response with a named log instead of relaying it. The
+  // entry dies with the response (its rows retire with it, so duplicates
+  // then drop as unknown), with the connection (nothing can arrive after
+  // close), and with cancellation of the request. Every surviving entry
+  // corresponds to a live session row, so the unanswered-request cap bounds
+  // the set; entries for sends that never reached the upstream are dead on
+  // arrival and removed there.
   const unknownLegacy = new Set<JsonRpcId>();
   let upstreamWork = Promise.resolve();
   let inflightUpstreamMessages = 0;
   let upstreamBacklogRefused = false;
+  let serverRequestCapRefused = false;
   let upstream: UpstreamProcess | null = null;
 
   const sendJson = (message: unknown): void => {
@@ -247,7 +289,16 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
 
   const forwardAfterTranslate = (request: JsonRpcRequest): JsonRpcRequest => {
     const translated = session.translateRequestOut(request);
-    sendUpstream(translated);
+    try {
+      sendUpstream(translated);
+    } catch (error) {
+      // A send that never reached the upstream must not leave the session rows
+      // behind: no response can ever arrive for them, they would pin the agent
+      // id as a permanent duplicate, and a hostile upstream that fills its
+      // write buffer would grow the maps with every retried line.
+      session.drop(request.id);
+      throw error;
+    }
     return translated;
   };
 
@@ -299,7 +350,14 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     };
     if (bound === null) {
       checkBeforeDispatch();
-      sendUpstream(translated);
+      try {
+        sendUpstream(translated);
+      } catch (error) {
+        // Same contract as the legacy path below: an undispatched send drops
+        // its session rows instead of pinning the agent id forever.
+        session.drop(request.id);
+        throw error;
+      }
       onDispatched?.(translated.id);
       return translated;
     }
@@ -320,7 +378,22 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       }
       throw new Error(`legacy dispatch evidence failed for request ${JSON.stringify(translated.id)}`);
     }
-    checkBeforeDispatch();
+    try {
+      checkBeforeDispatch();
+    } catch (error) {
+      const failed: JsonRpcError = {
+        jsonrpc: "2.0",
+        id: translated.id,
+        error: { code: INTERNAL_ERROR, message: "pre-dispatch check failed" },
+      };
+      try {
+        const outcome = await bound.binding.outcome(bound.evidence, failed);
+        validateLegacyOutcome(bound.evidence, failed, outcome);
+      } catch {
+        throw new Error(`legacy pre-dispatch and failure evidence recording failed for request ${JSON.stringify(translated.id)}`);
+      }
+      throw error;
+    }
     pendingLegacy.set(translated.id, bound);
     try {
       sendUpstream(translated);
@@ -329,6 +402,10 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       session.drop(request.id);
       try {
         await finishLegacy(translated.id, null);
+        // The send never reached the upstream, so no response can ever
+        // arrive for it: the unknown-outcome entry finishLegacy just added
+        // is dead on arrival rather than a lifetime the session must carry.
+        unknownLegacy.delete(translated.id);
       } catch {
         throw new Error(`legacy send and unknown evidence recording failed for request ${JSON.stringify(translated.id)}`);
       }
@@ -352,6 +429,17 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     try {
       if (isResponse(message) && message.id !== undefined) {
         if (unknownLegacy.has(message.id)) {
+          unknownLegacy.delete(message.id);
+          // The exchange is terminal even though this response is dropped:
+          // the rows must retire with it or they would leak with every
+          // unknown outcome. Translation performs the retirement as its
+          // documented side effect; the translated frame is not relayed.
+          // Once the rows are gone a duplicate of this response drops as
+          // unknown on its own, which is why the entry can die here.
+          const completedToolId = activeToolCallsByUpstream.get(message.id);
+          session.translateInbound(message);
+          activeToolCallsByUpstream.delete(message.id);
+          if (completedToolId !== undefined) activeToolCalls.delete(completedToolId);
           writeError("late legacy response dropped after unknown outcome");
           return;
         }
@@ -361,6 +449,20 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       }
 
       if (isRequest(message)) {
+        if (session.maps.upstreamToAgent.size >= maxUnansweredRequests) {
+          // A server-originated request holds a session row until the agent
+          // answers it. An upstream flooding requests the agent never answers
+          // would grow those rows without bound, so past the cap the request
+          // is dropped with one named refusal rather than relayed.
+          if (!serverRequestCapRefused) {
+            serverRequestCapRefused = true;
+            writeError(
+              `unanswered server requests reached ${maxUnansweredRequests}; further server requests are dropped until the agent answers`,
+            );
+          }
+          return;
+        }
+        serverRequestCapRefused = false;
         sendJson(relayServerRequest(message, session));
         return;
       }
@@ -430,6 +532,12 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     drainHolds();
     upstreamWork = upstreamWork
       .then(markPendingLegacyUnknown)
+      // No response can arrive after close, so every unknown-outcome entry -
+      // including the ones the mark above just recorded - is dead with the
+      // connection rather than held for the rest of the process.
+      .then(() => {
+        unknownLegacy.clear();
+      })
       .finally(resolveUpstreamClosed);
   };
 
@@ -509,13 +617,29 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
           sendLocal(jsonRpcError(message.id, INVALID_REQUEST, "Duplicate request id"));
           return;
         }
+        if (session.maps.agentToUpstream.size >= maxUnansweredRequests) {
+          // Every forwarded request holds a session row until its response
+          // arrives. An upstream that reads everything and answers nothing
+          // would otherwise let a flooding agent grow those rows without
+          // bound; the busy refusal mirrors the pending tool call cap.
+          sendLocal(jsonRpcError(message.id, SERVER_BUSY, "Too many unanswered upstream requests"));
+          return;
+        }
         if (message.method === "initialize") {
           const translated = session.translateRequestOut(message);
           initializeByUpstream.set(translated.id, {
             agentId: message.id,
             requestedVersion: readProtocolVersion(message.params),
           });
-          sendUpstream(translated);
+          try {
+            sendUpstream(translated);
+          } catch (error) {
+            // Roll the registration back with the session rows: the upstream
+            // never saw this initialize, so neither row may outlive the send.
+            initializeByUpstream.delete(translated.id);
+            session.drop(message.id);
+            throw error;
+          }
           return;
         }
 
@@ -539,6 +663,7 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
             options.workspace ?? "default",
             options.legacyCapture,
             options.legacyBinding,
+            options.refuseUnboundLegacyBindings,
             state.controller.signal,
             () => {
               if (state.controller.signal.aborted)
@@ -600,24 +725,75 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
             return;
           }
         }
+        // MCP names every notification notifications/*. Anything else without
+        // an id is a request that skipped the gate: no policy, no ledger, so
+        // it must not reach an upstream that might still execute it.
+        if (!message.method.startsWith("notifications/")) {
+          writeError(`agent request without an id dropped: ${JSON.stringify(message.method.slice(0, 64))}`);
+          return;
+        }
         const cancel = cancellationFromAgent(message, session);
         if (cancel !== null) {
           try {
             sendUpstream(cancel);
           } finally {
             const upstreamId = cancel.params?.requestId;
-            if (typeof upstreamId === "number" || typeof upstreamId === "string")
+            if (typeof upstreamId === "number" || typeof upstreamId === "string") {
               activeToolCallsByUpstream.delete(upstreamId);
+              // Cancellation retires the session row, so a late response for
+              // it drops as unknown on its own and the entry is dead weight.
+              unknownLegacy.delete(upstreamId);
+            }
             if (typeof requestId === "number" || typeof requestId === "string")
               activeToolCalls.delete(requestId);
           }
+          return;
+        }
+        if (message.method === "notifications/cancelled") {
+          // cancellationFromAgent already returned null, so no live outbound
+          // row claims this id: the upstream has nothing to stop, and the
+          // untranslatable id must not pass through verbatim - a guessed
+          // minted id could otherwise retire the wrong in-flight request.
+          writeError("agent cancellation without a live outbound request dropped");
+          return;
+        }
+        if (message.method === "notifications/progress") {
+          const progress = session.translateAgentProgress(message);
+          if (progress === null) {
+            writeError("agent progress without a live server request dropped");
+            return;
+          }
+          sendUpstream(progress);
           return;
         }
         sendUpstream(relayNotification(message, session.maps).notification);
         return;
       }
 
-      sendUpstream(relayServerResponse(message as JsonRpcResponse, session.maps.upstreamToAgent));
+      // A response is only ever an answer to a server-originated request.
+      // The translation must be computed while the row is still live, because
+      // it is the row that maps the agent id back to the upstream id. The
+      // release right after decides both remaining questions on the same
+      // tick: a live row means the upstream asked, and its answer is terminal
+      // whether or not the send lands, so the row retires here either way.
+      // Anything else - an id no server request ever carried, one a live
+      // client request still claims, a second answer, or no id at all - is
+      // protocol noise in the wrong direction and is dropped rather than
+      // relayed verbatim upstream.
+      const relayedAnswer = relayServerResponse(
+        message as JsonRpcResponse,
+        session.maps.upstreamToAgent,
+      );
+      const answerId = (message as JsonRpcResponse).id;
+      if (
+        answerId === undefined ||
+        answerId === null ||
+        !session.releaseServerAnswer(answerId)
+      ) {
+        writeError("agent response without a live server request dropped");
+        return;
+      }
+      sendUpstream(relayedAnswer);
     } catch (error) {
       writeError(`request failed: ${errorMessage(error)}`);
       sendLocal(jsonRpcError(responseId, INTERNAL_ERROR, "Internal error"));
@@ -768,6 +944,7 @@ async function handleToolCall(
   workspace: string,
   legacyCapture?: (call: InterceptedCall) => Promise<unknown>,
   legacyBinding?: LegacyBindingResolver,
+  refuseUnboundLegacyBindings?: boolean,
   signal?: AbortSignal,
   beforeDispatch?: () => void,
   onDispatched?: (upstreamId: JsonRpcId) => void,
@@ -811,21 +988,31 @@ async function handleToolCall(
     policyDigest: () => policyDigest(policy.policy),
     capture:
       binding === null
-        ? (legacyCapture ??
-          (async (candidate, argsDigest) =>
-            captureLegacyEnvelope(
+        ? async (candidate, argsDigest) => {
+            if (
+              posture === "fail-closed" &&
+              refuseUnboundLegacyBindings === true &&
+              (LEGACY_BINDING_NAMES as readonly string[]).includes(candidate.tool)
+            ) {
+              throw new LegacyCaptureRefusalError(
+                `host has no durable connector binding for ${candidate.tool}`,
+              );
+            }
+            if (legacyCapture !== undefined) return legacyCapture(candidate);
+            return captureLegacyEnvelope(
               candidate.tool,
               candidate.args,
               candidate.workspace ?? workspace,
               argsDigest,
-            )))
+            );
+          }
         : async (candidate, argsDigest) => {
             const evidence = await binding.capture(candidate, argsDigest);
             validateLegacyCapture(candidate, argsDigest, evidence);
             capturedEvidence = evidence;
             return evidence;
           },
-    hold: (seconds) => {
+    hold: (seconds, _signal, context) => {
       const decision = lastDecision;
       const policyCall = lastPolicyCall;
       if (decision === null || decision.kind !== "hold" || policyCall === null)
@@ -839,6 +1026,12 @@ async function handleToolCall(
           rationale: decision.rationale,
           args: call.args,
           notify: decision.notify,
+          ...(context?.argsDigest === undefined
+            ? {}
+            : { argsDigest: context.argsDigest }),
+          ...(context?.policyDigest === undefined
+            ? {}
+            : { policyDigest: context.policyDigest }),
         },
         seconds,
         signal,
@@ -859,28 +1052,21 @@ async function handleToolCall(
     },
   });
 
-  if (verdict.kind === "allow") {
-    await forward(
-      request,
-      binding === null || capturedEvidence === null
-        ? null
-        : { binding, evidence: capturedEvidence },
-      beforeDispatch,
-      onDispatched,
-    );
-    return;
-  }
-
   if (verdict.kind === "deny") {
     sendJson({ ...verdict.error, id: request.id });
     return;
   }
 
-  const held = await verdict.promise;
-  if ("error" in held) {
-    sendJson({ ...held, id: request.id });
-    return;
+  if (verdict.kind === "hold") {
+    const held = await verdict.promise;
+    if ("error" in held) {
+      sendJson({ ...held, id: request.id });
+      return;
+    }
   }
+  // Skip the dispatch record for calls already cancelled. The host check
+  // still runs immediately before the upstream send.
+  signal?.throwIfAborted();
   await forward(
     request,
     binding === null || capturedEvidence === null

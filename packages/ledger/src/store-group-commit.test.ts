@@ -97,6 +97,32 @@ describe("group commit", () => {
     }
   });
 
+  test("separate store instances serialize appends to the same workspace file", async (t) => {
+    const { key, ledgerDir, file } = await fixture(t);
+    await jsonlStore(key, { dir: ledgerDir }).append(body(0));
+    const delayedSigner: KeyProvider = {
+      alg: key.alg,
+      currentKeyId: () => key.currentKeyId(),
+      async sign(input, keyId) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return key.sign(input, keyId);
+      },
+      publicKey: (keyId) => key.publicKey(keyId),
+    };
+    const stores = [jsonlStore(delayedSigner, { dir: ledgerDir }), jsonlStore(delayedSigner, { dir: ledgerDir })];
+
+    await Promise.all(stores.flatMap((store, storeIndex) =>
+      bodies(8).map((entry, index) => store.append({ ...entry, tool: `instance-${storeIndex}-${index}` })),
+    ));
+
+    const keyId = await key.currentKeyId();
+    const publicKey = await key.publicKey(keyId);
+    assert.ok(publicKey !== null);
+    const result = await verifyLedgerFile(file, { publicKey });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.checked, 17);
+  });
+
   test("N concurrent appends share fsyncs instead of queueing one each", async (t) => {
     const { key, ledgerDir } = await fixture(t);
     const fsyncs: JsonlFsyncEvent[] = [];
@@ -263,3 +289,22 @@ process.send({ type: "returned" });
   }
   assert.equal(prev, acks[acknowledged - 1]!.hash);
 }
+
+test("a trailing blank line does not restart the chain at seq 1", async () => {
+  for (const blank of ["\n", "  \r\n\n"]) {
+    const dir = await mkdtemp(join(tmpdir(), "nomo-ledger-blank-"));
+    try {
+      const signer = await devKeyProvider({ dir: join(dir, "keys") });
+      const ledger = join(dir, "ledger");
+      const store = jsonlStore(signer, { dir: ledger });
+      await store.append(body(0));
+      const path = join(ledger, `${workspace}.jsonl`);
+      await writeFile(path, (await readFile(path, "utf8")) + blank);
+      const next = await jsonlStore(signer, { dir: ledger }).append(body(1));
+      assert.equal(next.seq, 2);
+      assert.deepEqual(await store.verify(workspace), { ok: true, checked: 2 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});

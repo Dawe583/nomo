@@ -5,6 +5,7 @@ import {
   DEFAULT_REFINE_GATES,
   resolveRefineGates,
   type RefineGates,
+  type SettledEvidence,
 } from "./refine-gate.ts";
 import {
   mergeLensVerdicts,
@@ -70,6 +71,9 @@ function deps(
     readonly harnessStateAvailable?: boolean;
     readonly maxPromptCharacters?: number;
     readonly reviewLensCount?: number;
+    readonly outcomes?: () => string;
+    readonly settled?: () => SettledEvidence;
+    readonly onEntries?: () => void;
   } = {},
 ): { readonly deps: Parameters<typeof serviceHarnessBoundary>[1]; readonly counters: Counters } {
   const counters: Counters = { asked: 0, applied: [] };
@@ -90,7 +94,10 @@ function deps(
       gates: resolveRefineGates(overrides.gates),
       surface: overrides.surface ?? "checkpoint",
       now: overrides.now ?? (() => 1_000_000),
-      entries: async () => overrides.entries ?? [entry("lesson-1", 1)],
+      entries: async () => {
+        overrides.onEntries?.();
+        return overrides.entries ?? [entry("lesson-1", 1)];
+      },
       rules: () => 2,
       ask:
         overrides.ask ??
@@ -105,6 +112,8 @@ function deps(
       harnessStateAvailable: overrides.harnessStateAvailable ?? true,
       maxPromptCharacters: overrides.maxPromptCharacters,
       reviewLensCount: overrides.reviewLensCount,
+      outcomes: overrides.outcomes,
+      settled: overrides.settled,
     },
   };
 }
@@ -169,6 +178,52 @@ test("a manual request still spends nothing while the cooldown holds", async () 
   assert.equal(result.outcome.kind, "not-run");
   assert.equal(counters.asked, 0);
   assert.equal(result.state.manualReviewRequested, true);
+});
+
+test("a settled rejection with no newer ledger record spends no provider request", async () => {
+  const { deps: wired, counters } = deps({
+    settled: () => ({ settled: [{ settledSeq: 5, status: "rejected" }], latestSeq: 5 }),
+  });
+  const result = await serviceHarnessBoundary(ready(), wired);
+
+  assert.equal(result.outcome.kind, "not-run");
+  assert.match(
+    result.outcome.kind === "not-run" ? result.outcome.reason : "",
+    /no ledger record is newer/,
+  );
+  assert.equal(counters.asked, 0);
+  assert.equal(result.state.pending, true, "the trigger survives for newer evidence");
+});
+
+test("a rolled-back settlement is screened the same way", async () => {
+  const { deps: wired, counters } = deps({
+    settled: () => ({ settled: [{ settledSeq: 5, status: "rolled-back" }], latestSeq: 5 }),
+  });
+  const result = await serviceHarnessBoundary(ready(), wired);
+
+  assert.equal(result.outcome.kind, "not-run");
+  assert.equal(counters.asked, 0);
+});
+
+test("one newer ledger record reopens a settled gate and asks once", async () => {
+  const { deps: wired, counters } = deps({
+    settled: () => ({ settled: [{ settledSeq: 5, status: "rejected" }], latestSeq: 6 }),
+  });
+  const result = await serviceHarnessBoundary(ready(), wired);
+
+  assert.equal(result.outcome.kind, "ran");
+  assert.equal(counters.asked, 1);
+});
+
+test("a mined candidate newer than the settlement reopens the gate", async () => {
+  const { deps: wired, counters } = deps({
+    entries: [entry("lesson-6", 6)],
+    settled: () => ({ settled: [{ settledSeq: 5, status: "rejected" }] }),
+  });
+  const result = await serviceHarnessBoundary(ready(), wired);
+
+  assert.equal(result.outcome.kind, "ran");
+  assert.equal(counters.asked, 1);
 });
 
 test("a permitted boundary asks once and applies the validated proposal", async () => {
@@ -631,4 +686,53 @@ test("lenses: merging nothing declines rather than approving nothing", () => {
     approve: false,
     reason: "No lens returned a verdict.",
   });
+});
+
+test("the reviewer is told what happened to its earlier proposals", async () => {
+  // A reviewer that cannot see a rejection proposes the same edit again, once
+  // per paid round. The block is charged to the same ceiling as the evidence.
+  const seen: string[] = [];
+  const { deps: wired } = deps({
+    outcomes: () => "EARLIER PROPOSALS\n- abcd1234: rejected (operator)",
+    ask: async (request: string) => {
+      seen.push(request);
+      return JSON.stringify({ approve: true, proposal: PROPOSAL });
+    },
+  });
+  const result = await serviceHarnessBoundary(ready(), wired);
+
+  assert.equal(result.outcome.kind, "ran");
+  assert.equal(seen.length, 1);
+  assert.match(seen[0]!, /EARLIER PROPOSALS/);
+  assert.match(seen[0]!, /abcd1234: rejected/);
+});
+
+test("a refused boundary never reads the chain", async () => {
+  // Reading the chain is a full verifyChain with per-record Ed25519 plus a
+  // re-mine. The gate claims to be free, so a refusal must happen before that
+  // read, not after it.
+  let reads = 0;
+  const { deps: wired } = deps({
+    gates: { enabled: false },
+    onEntries: () => {
+      reads += 1;
+    },
+  });
+  const result = await serviceHarnessBoundary(ready(), wired);
+
+  assert.equal(result.outcome.kind, "not-run");
+  assert.equal(reads, 0, "a disabled harness must not verify the chain");
+});
+
+test("a boundary that can proceed still reads the chain", async () => {
+  let reads = 0;
+  const { deps: wired } = deps({
+    onEntries: () => {
+      reads += 1;
+    },
+  });
+  const result = await serviceHarnessBoundary(ready(), wired);
+
+  assert.equal(result.outcome.kind, "ran");
+  assert.equal(reads, 1);
 });

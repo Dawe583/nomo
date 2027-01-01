@@ -57,6 +57,8 @@ const ROLE_PROPERTIES = [
   ["syntaxKeyword", "--syntax-keyword"],
   ["syntaxString", "--syntax-string"],
   ["syntaxNumber", "--syntax-number"],
+  ["brandCoral", "--brand-coral"],
+  ["brandTeal", "--brand-teal"],
 ];
 
 /** A CSS custom property declaration at a fixed indent. */
@@ -274,11 +276,15 @@ async function build() {
     force: true,
   });
   // Vercel invokes this file directly; pnpm scripts additionally provide npm_execpath.
-  const packageManager = process.env.npm_execpath;
+  // The --filter syntax below is pnpm-only, so an npm-shaped execpath (an operator
+  // running npm test out of habit) must fall back to the pnpm binary rather than
+  // reproduce pnpm syntax through npm, which exits 1 without building anything.
+  const execpath = process.env.npm_execpath ?? "";
+  const useExecpath = /pnpm/.test(execpath);
   const result = spawnSync(
-    packageManager ? process.execPath : "pnpm",
+    useExecpath ? process.execPath : "pnpm",
     [
-      ...(packageManager ? [packageManager] : []),
+      ...(useExecpath ? [execpath] : []),
       "--filter",
       "@void/control-plane-ui",
       "build",
