@@ -248,7 +248,7 @@ test("a record the summary cannot prove refuses the counts outright", async (t) 
   );
 });
 
-test("a failed delete names the file the store could not remove", async (t) => {
+test("a failed delete names the file the store could not remove", { skip: process.platform === "win32" && "chmod cannot make a directory unwritable on Windows" }, async (t) => {
   const f = await fixture(t),
     artifact = await f.put("collect me, then fail on me");
   await f.age(artifact, 60_000);
