@@ -1,3 +1,4 @@
+import { fetchWithIdleTimeout } from "./idle-timeout.ts";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import type { Model, ModelMessage, ModelReply, ToolCall } from "../provider.ts";
 import { ProviderRequestError, parseRetryAfter } from "../provider.ts";
@@ -153,13 +154,12 @@ export class BedrockConverseStreamAdapter implements ProviderClient {
     const headers = signBedrockRequest(url, body, credentials, this.region, this.now());
     let response: Response;
     try {
-      response = await this.request(url, {
+      response = await fetchWithIdleTimeout(this.request, url, {
         method: "POST",
         headers: { ...headers, accept: "application/vnd.amazon.eventstream" },
         body,
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
-      });
+      }, signal, this.resolveSettings().providerRequestTimeoutMs);
       if (!response.ok) {
         const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
         await response.body?.cancel().catch(() => {});
