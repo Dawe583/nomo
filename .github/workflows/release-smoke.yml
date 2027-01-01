@@ -1,0 +1,57 @@
+name: release-smoke
+
+# Installs the published release package the way a user does and runs it on
+# every platform we name. No secrets, nothing is published.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to test, without the leading v. Empty tests the latest.
+        required: false
+  pull_request:
+    paths:
+      - .github/workflows/release-smoke.yml
+      - scripts/release-smoke/**
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - macos-15-intel
+          - windows-latest
+          - windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pyte
+      - if: runner.os == 'Windows'
+        run: python -m pip install pywinpty
+      - name: Install the release and run it
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version || github.event.release.tag_name }}
+          BASE: https://github.com/${{ github.repository }}/releases
+        run: |
+          VERSION="${VERSION#v}"
+          if [ -n "$VERSION" ]; then url="$BASE/download/v$VERSION/nomo-cli.tgz"
+          else url="$BASE/latest/download/nomo-cli.tgz"; fi
+          npm install -g "$url"
+          python scripts/release-smoke/smoke.py "$VERSION"
