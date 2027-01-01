@@ -37,12 +37,12 @@ export function Console() {
             const s = x.id === "unknown" ? "DENY" : verdict[x.id] ? (verdict[x.id] === "approved" ? "SENT" : "DENY") : "HOLD";
             return (
               <button key={x.id} role="tab" aria-selected={k === i} type="button" onClick={() => setI(k)}
-                className={`relative grid w-full cursor-pointer grid-cols-[3rem_1fr_auto_1.75rem] items-center gap-2 px-4 py-2.5 text-left font-mono text-xs ${k === i ? "bg-white/[0.06] text-white" : "text-neutral-500 hover:bg-white/[0.03]"}`}>
+                className={`relative grid w-full cursor-pointer grid-cols-[3rem_1fr_auto_1.75rem] items-center gap-2 px-4 max-[359px]:grid-cols-[2.5rem_1fr_auto] max-[359px]:px-3 max-[359px]:text-[11px] py-3.5 text-left font-mono text-xs sm:py-2.5 ${k === i ? "bg-white/[0.06] text-white" : "text-neutral-500 hover:bg-white/[0.03]"}`}>
                 {k === i && <motion.span layoutId="row" className="absolute inset-y-0 left-0 w-0.5 bg-[#ff705e]" />}
                 <b className={color(s)}>{s}</b>
                 <span className="truncate">{x.tool}</span>
                 <span className="tabular-nums">{x.rows ? `${x.rows.toLocaleString("en-US")} rows` : "no adapter"}</span>
-                <span className="text-right text-neutral-400">{x.cls}</span>
+                <span className="text-right text-neutral-400 max-[359px]:hidden">{x.cls}</span>
               </button>
             );
           })}
@@ -59,7 +59,7 @@ export function Console() {
                 style={{ background: k < c.lit ? (v === "approved" ? "#4cc38a" : v === "denied" ? "#3a3d42" : "#ff705e") : "#1d2024" }} />
             ))}
           </div>
-          <dl className="mt-4 grid gap-1 font-mono text-[11px] sm:text-xs">
+          <dl className="mt-4 grid gap-1 font-mono text-xs">
             <div className="flex gap-3"><dt className="w-10 shrink-0 text-neutral-600">rule</dt><dd>{c.rule}</dd></div>
             <div className="flex gap-3"><dt className="w-10 shrink-0 text-neutral-600">undo</dt><dd>{c.undo}</dd></div>
           </dl>
@@ -72,7 +72,7 @@ export function Console() {
                   <p className="text-neutral-500">ledger #1 <span className="text-neutral-200">{auto ? "denied" : "held"}</span> <span className="text-[#4cc3d9]">signed</span></p>
                   {!auto && <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.35 }} className="text-neutral-500">ledger #2 <span className={v === "approved" ? "text-[#4cc38a]" : "text-[#ff6369]"}>{v === "approved" ? "approved, forwarded" : "cancelled by you"}</span> <span className="text-[#4cc3d9]">signed</span></motion.p>}
                 </div>
-                {!auto && <button type="button" onClick={() => decide(undefined)} className="flex cursor-pointer items-center gap-2 rounded border border-white/15 px-3 py-2 text-neutral-300 hover:border-white/50"><ArrowCounterClockwise size={14} />Reset</button>}
+                {!auto && <button type="button" onClick={() => decide(undefined)} className="flex min-h-11 cursor-pointer items-center gap-2 rounded border border-white/15 px-3 py-2 text-neutral-300 hover:border-white/50"><ArrowCounterClockwise size={14} />Reset</button>}
               </motion.div>
             ) : (
               <motion.div key={`${c.id}-ask`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="grid grid-cols-2 gap-2">

@@ -61,7 +61,7 @@ export function Pipeline() {
   useMotionValueEvent(scrollYProgress, "change", (v) => setActive(Math.min(2, Math.max(0, Math.floor(v * 3)))));
   return (
     <section id="how" className="border-t border-border">
-      <div className="wrap pt-24 sm:pt-32">
+      <div className="wrap pt-16 sm:pt-32">
         <Heading icon={Path} label="Pipeline" title="Every write makes three stops." sub={PIPELINE_COPY.subtitle} />
       </div>
       <div ref={ref} className="relative hidden h-[240vh] lg:block">
@@ -128,7 +128,7 @@ export function Classes() {
   const [i, setI] = useState(1);
   const r = R_CLASSES_COPY[i];
   return (
-    <section className="border-t border-border py-24 sm:py-32">
+    <section className="border-t border-border py-16 sm:py-32">
       <div className="wrap">
         <Heading icon={ArrowUUpLeft} label="Reversibility" title="How far back can you go?" sub="Each call gets a reversibility class. Pick one to see what the policy does with it." />
         <div className="mt-12 grid grid-cols-4 gap-1.5 sm:gap-3">
