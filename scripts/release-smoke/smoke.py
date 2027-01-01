@@ -188,6 +188,10 @@ for message in messages:
     while wanted and time.time() < deadline and not any(f'"id":{wanted}' in r for r in replies):
         time.sleep(0.1)
 log = "".join(replies) + "".join(errors)
+if WINDOWS and "owner-only" in log:
+    for path in (HOME, os.path.join(HOME, "approvals")):
+        print(run(["icacls", path])[1])
+    print("user:", ENV.get("USERDOMAIN"), ENV.get("USERNAME"), run(["whoami"])[1])
 check("proxy handshake and tool list", "smoke.echo" in log, log)
 call = next((r for r in replies if '"id":3' in r), "")
 check("unclassified tool call is not forwarded", bool(call) and '"ran"' not in call, log)
