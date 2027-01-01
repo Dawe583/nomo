@@ -244,3 +244,18 @@ export const CLOSING_CTA_COPY = {
   primaryLabel: "Jump to install commands",
   secondaryLabel: "Browse Dawe583/nomo on GitHub",
 } as const;
+
+export const LEARNING_COPY = {
+  eyebrow: "Learning",
+  title: "Learns only what you approve.",
+  subtitle:
+    "Correct NOMO with something like 'from now on...', and it drafts a short lesson. You read the exact text and approve it with /harness approve. Approved lessons carry into new conversations, and /harness progress shows corrections and refused calls before and after. You can also give it up to three style instructions to compare; it suggests the one you correct least, and you decide. Lessons and scores are stored on your machine. No model weights are trained.",
+  commands: [
+    "/harness list",
+    "/harness approve 1",
+    "/harness progress",
+    "/harness style add Answer in one line.",
+    "/harness style start",
+    "/harness style use",
+  ],
+} as const;
