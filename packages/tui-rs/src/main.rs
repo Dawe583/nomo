@@ -195,7 +195,7 @@
 //! only live tail appends need anchoring, and those are tracked exactly.
 //!
 //! Environment:
-//!   NOMO_TUI_TYPE_TO_COMPOSE=0  open the composer explicitly, keys are shortcuts
+//!   NOMO_TUI_TYPE_TO_COMPOSE=0  `i` opens the composer, other keys are shortcuts
 //!   NOMO_TUI_SYMBOLS=ascii   ASCII glyphs (default unicode)
 //!   NOMO_TUI_THEME=<name>    color palette (default, paper, dark,
 //!                            high-contrast, solarized-light, solarized-dark,
@@ -8972,6 +8972,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else {
                             last_ctrl_l = Some(now);
                         }
+                        redraw = true;
+                    }
+                    // Only without type-to-compose, where nothing else opens the
+                    // composer by key.
+                    KeyCode::Char('i') if !type_to_compose => {
+                        let key = draft_key_for(&app);
+                        let mut buffer = Composer::new();
+                        let restored = draft_store.drafts().get(&key).cloned().unwrap_or_default();
+                        if !restored.is_empty() {
+                            buffer.insert_str(&restored);
+                        }
+                        composer_draft_key = key;
+                        composer = Some(buffer);
+                        suggestions_dismissed = false;
+                        suggestion_selection = 0;
                         redraw = true;
                     }
                     KeyCode::Char('q') => break,
