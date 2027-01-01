@@ -37,6 +37,6 @@
     "@cursor/sdk": "1.0.40",
     "@nomo/proxy": "workspace:*",
     "@nomo/runtime": "workspace:*",
-    "zod": "4.5.4"
+    "zod": "4.6.7"
   }
 }

@@ -29,7 +29,7 @@ catalog:
   tailwind-merge: ^3.3.1
   tailwindcss: ^4.1.14
   tsx: ^4.21.0
-  vite: ^7.3.2
+  vite: ^7.3.8
   wouter: ^3.3.5
   zod: ^3.25.76
 # ============================================================================
@@ -154,5 +154,25 @@ overrides:
   "rollup>@rollup/rollup-win32-ia32-msvc": "-"
   "rollup>@rollup/rollup-win32-x64-gnu": "-"
   # Advisory floor: GHSA-8436-99hf-9mmv and nine other undici advisories are
-  # fixed in 7.29.1, so 7.29.0 is no longer a safe pin.
-  undici: "7.29.1"
+  # fixed in 7.29.1, and a later batch in 7.30.1.
+  undici: "7.30.5"
+  # Advisory floors for transitive dependencies (pnpm audit, 2026-12-31).
+  # Each stays inside the major version its dependents already ask for.
+  # Critical: GHSA-jqcg-44mw-7w3h (proxy-addr), GHSA-ghv9-86vm-4v8m (cross-spawn).
+  "proxy-addr@2": "^2.0.8"
+  "cross-spawn@7": "^7.1.1"
+  # MCP SDK server stack.
+  "hono@4": "^4.13.26"
+  "@hono/node-server@1": "^1.19.20"
+  "@hono/node-server@2": "^2.1.13"
+  "fast-uri@3": "^3.1.9"
+  "ip-address@10": "^10.7.4"
+  # Express and workflow tooling.
+  "body-parser@2": "^2.4.0"
+  "qs@6": "^6.16.1"
+  "devalue@5": "^5.9.3"
+  "brace-expansion@2": "^2.1.7"
+  "brace-expansion@5": "^5.0.12"
+  "source-map-js@1": "^1.2.2"
+  "semver@7": "^7.8.6"
+  "zod@4": "^4.6.6"
