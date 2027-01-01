@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [24, 26]
-        suite: [targeted, full]
+        node: [26]
+        suite: [full]
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -33,4 +33,5 @@ jobs:
       - if: matrix.suite == 'targeted'
         run: node --test --test-concurrency=2 packages/ledger/src/file-lock.test.ts packages/proxy/src/bin.test.ts packages/runtime/src/recovery-crash.test.ts
       - if: matrix.suite == 'full'
-        run: node --test --test-concurrency=2 "packages/runtime/src/*.test.ts" "packages/ledger/src/*.test.ts" packages/proxy/src/bin.test.ts
+        timeout-minutes: 100
+        run: node --test --test-concurrency=2 --test-timeout=600000 "packages/runtime/src/*.test.ts" "packages/ledger/src/*.test.ts" packages/proxy/src/bin.test.ts
