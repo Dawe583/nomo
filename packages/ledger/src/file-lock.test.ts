@@ -57,3 +57,18 @@ test("a dead owner's lock is broken, a live or foreign one is not", async (t) =>
     assert.equal(await readFile(path, "utf8"), owner);
   }
 });
+
+test("the wait limit counts one holder, not the whole queue", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-lock-queue-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "w.lock");
+  // A live owner hands the lock on every 100 ms for longer than the limit.
+  await writeFile(path, `${hostname()}\n${process.pid}\n0`);
+  const waiter = withFileLock(path, async () => "ran", 1_000);
+  for (let turn = 1; turn <= 15; turn += 1) {
+    await new Promise((done) => setTimeout(done, 100));
+    await writeFile(path, `${hostname()}\n${process.pid}\n${turn}`);
+  }
+  await rm(path);
+  assert.equal(await waiter, "ran");
+});
