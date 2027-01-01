@@ -394,3 +394,8 @@ test("OpenAI-compatible stream abort rejects before accepting later output", asy
   assert.deepEqual(deltas, ["partial"]);
   assert.equal(canceled, true);
 });
+
+test("the keyless placeholder is not treated as a secret", () => {
+  const provider = new CompatibleProvider({ baseUrl: "http://localhost:11434/v1", apiKey: "local-only" });
+  assert.equal(provider.redact("a local-only cache"), "a local-only cache");
+});
