@@ -52,18 +52,37 @@ For a style comparison, add each instruction with `/harness style add <text>`, r
 
 ### Put NOMO in front of an MCP server
 
-Start from a shipped policy (`strict`, `balanced` or `dev`), then point your MCP client at `nomo run` instead of at the server itself:
+Point your MCP client at `nomo run` instead of at the server itself. This example wraps the reference filesystem server. Save the policy as `files.yaml`:
 
-```sh
-curl -fsSLO https://raw.githubusercontent.com/Dawe583/nomo/main/packages/policy/packs/balanced.yaml
+```yaml
+version: 1
+rules:
+  - match:
+      tool: [read_text_file, list_directory]
+      class: unknown
+    decision: allow
+    rationale: these two only read, so they go through and are recorded
+  - match:
+      tool: [write_file, edit_file]
+      class: unknown
+    decision: hold
+    seconds: 120
+    notify: [cli]
+    rationale: a person decides before a file changes
+  - match: {}
+    decision: deny
+    rationale: every other tool is refused
 ```
+
+Then use this in your MCP client. Replace the three `/absolute/path` values:
 
 ```json
 {
   "mcpServers": {
     "files": {
       "command": "nomo",
-      "args": ["run", "--policy", "/absolute/path/balanced.yaml",
+      "args": ["run", "--policy", "/absolute/path/files.yaml",
+               "--ledger-dir", "/absolute/path/nomo-ledger",
                "--upstream", "npx",
                "--args", "-y,@modelcontextprotocol/server-filesystem,/absolute/path/project"]
     }
@@ -71,7 +90,9 @@ curl -fsSLO https://raw.githubusercontent.com/Dawe583/nomo/main/packages/policy/
 }
 ```
 
-Held calls wait for you. List them with `nomo approvals`, then run `nomo approve <holdId> --by <your-name>`, adding `--deny` to refuse.
+`--ledger-dir` is where NOMO writes the signed record. The proxy does not start without it. Held calls wait for you, here for up to 120 seconds. List them with `nomo approvals`, then run `nomo approve <holdId> --by <your-name>`, adding `--deny` to refuse. Your MCP client may have its own, shorter timeout.
+
+The shipped [policy packs](packages/policy/packs) (`strict`, `balanced`, `dev`) decide by reversibility class. A tool NOMO does not know counts as `R3`, so `balanced` refuses every filesystem server tool, reads included. Name the tools you trust, as above.
 
 ## One tool, two decisions
 
