@@ -277,27 +277,27 @@
       "maxVisibleLength": 40
     },
     "help@52x16": {
-      "sha256": "e6be68b01c9c0e6e47ae5f4d5cfcb0f140d87048632f58202b14a7bc05044c65",
+      "sha256": "6292a2b159a929e94e5d7a9e5f07fd600c6ba538d7925d4e4734e304d511e090",
       "rows": 16,
       "maxVisibleLength": 52
     },
     "help@80x24": {
-      "sha256": "bf9668fc5d1dea261f7ca8900785547b96343ef1806a78913c596917ec882bda",
+      "sha256": "8649051b41002a1199e6e331eeed86124ac339a60ada5b512a9d5c7616594358",
       "rows": 24,
       "maxVisibleLength": 80
     },
     "help@120x40": {
-      "sha256": "ecf41dced4d53fc0c2b3452761ae336700ce2c870fd76d27574a7e191ac29c18",
+      "sha256": "27fdfd7bbaeab83ec66a4ede5a5087ec25a7285895e0d692c6b5ee0f71a079ba",
       "rows": 40,
       "maxVisibleLength": 120
     },
     "help@160x45": {
-      "sha256": "7074689e89bd9708b5b0f7a258acdf75b45735a132452dcb490c79ceab5d2610",
+      "sha256": "6b0eeddf33a89f119fac16280e6eeefd0ae848d7383702ba607bf37276e7d76c",
       "rows": 45,
       "maxVisibleLength": 160
     },
     "help@200x48": {
-      "sha256": "2eba362bfdedab91d83f3492d0c34cb415e9d58b286d9cb4d239adb584fa7036",
+      "sha256": "660d7e5d057b18c5e1702ee78a1d6c7027f4e8e132aa30aece74a83cb3dd1faf",
       "rows": 48,
       "maxVisibleLength": 200
     },
