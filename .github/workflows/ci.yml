@@ -49,12 +49,18 @@ jobs:
       - run: cargo test --locked --manifest-path packages/tui-rs/Cargo.toml
         timeout-minutes: 25
 
-  # The Rust terminal PTY battery. It has not finished in time on hosted runners,
-  # so it runs only by hand (Actions > ci > Run workflow) and keeps its logs.
+  # The Rust terminal PTY battery, split across runners. Some drivers still
+  # assert the screens from before the Orbit workspace, so it runs by hand
+  # (Actions > ci > Run workflow) until they pass. On failure it prints the
+  # tail of every failing driver's log.
   terminal-battery:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -71,9 +77,16 @@ jobs:
       - run: cargo fetch --locked --manifest-path packages/tui-rs/Cargo.toml
         timeout-minutes: 10
       - run: mkdir -p "$RUNNER_TEMP/battery" && TMPDIR="$RUNNER_TEMP/battery" bash scripts/rust-tui-pty/parallel_battery.sh
-        timeout-minutes: 60
+        timeout-minutes: 35
+        env:
+          BATTERY_SHARD: ${{ matrix.shard }}/4
+          BATTERY_CONCURRENCY: 3
       - if: failure()
-        run: tail -n 40 "$RUNNER_TEMP"/battery/nomo-battery-*/*.log
+        run: |
+          shopt -s nullglob
+          for log in "$RUNNER_TEMP"/battery/nomo-battery-*/*-retry.log "$RUNNER_TEMP"/battery/nomo-battery-*/{build,cargo,transport,graph}.log; do
+            echo "::group::$log"; tail -n 60 "$log"; echo "::endgroup::"
+          done
 
   # The Swift packages only build on an Apple toolchain.
   swift:
