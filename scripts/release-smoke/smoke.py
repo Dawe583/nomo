@@ -10,7 +10,10 @@ import pyte
 
 WINDOWS = os.name == "nt"
 EXPECTED = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
-HOME = tempfile.mkdtemp(prefix="nomo-smoke-")
+# A plain mkdir, so the directory has the permissions a user's own folder has.
+# mkdtemp sets a private ACL of its own on Windows.
+HOME = os.path.join(tempfile.gettempdir(), f"nomo-smoke-{os.getpid()}-{int(time.time())}")
+os.mkdir(HOME)
 ENV = dict(os.environ, HOME=HOME, USERPROFILE=HOME, TERM="xterm-256color")
 # The terminal UI refuses to be interactive when CI is set, so drop the runner's markers.
 for key in [k for k in ENV if k in ("CI", "GITHUB_ACTIONS") or k.startswith(("NOMO_", "VOID_"))]:
@@ -188,10 +191,6 @@ for message in messages:
     while wanted and time.time() < deadline and not any(f'"id":{wanted}' in r for r in replies):
         time.sleep(0.1)
 log = "".join(replies) + "".join(errors)
-if WINDOWS and "owner-only" in log:
-    for path in (HOME, os.path.join(HOME, "approvals")):
-        print(run(["icacls", path])[1])
-    print("user:", ENV.get("USERDOMAIN"), ENV.get("USERNAME"), run(["whoami"])[1])
 check("proxy handshake and tool list", "smoke.echo" in log, log)
 call = next((r for r in replies if '"id":3' in r), "")
 check("unclassified tool call is not forwarded", bool(call) and '"ran"' not in call, log)
