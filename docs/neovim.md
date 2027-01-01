@@ -56,3 +56,15 @@ lines and run `:'<,'>NomoAsk`. Confirm project access, then press Alt-p in
 the NOMO composer to paste the selection. This launcher requires `nomo` on PATH
 and a Neovim version with terminal jobstart support. It installs no keybindings
 outside the new terminal buffer.
+
+## Long patches
+
+Use F4 in Studio to toggle visual wrapping across the current tab. This leaves
+the file contents unchanged.
+
+In the Rust TUI, open Local Git from the workspace explorer and press P to
+fetch the latest 30 pull requests using an authenticated GitHub CLI. Select a
+GitHub row and press D. In a document diff, press F to read the full patch.
+Use j/k, Page Up/Down and Home/End to navigate. Esc returns to the list.
+The counter tracks screen rows after wrapping. Document versions are limited
+to 256,000 UTF-16 code units each. GitHub may reject oversized patches.

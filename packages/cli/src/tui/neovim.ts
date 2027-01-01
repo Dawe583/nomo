@@ -40,7 +40,9 @@ paint('DiffText','#fff2ab','#524535',229,58)
 paint('NomoBase','#9fb3d5','#202941',146,235)
 paint('NomoDraft','#092621','#79ebc8',16,115)
 paint('NomoAI','#201634','#c7adff',17,183)
-paint('NomoBrand','#111320','#a9b5ff',17,147)
+paint('NomoBrand','#081721','#70f4ff',17,123)
+paint('Search','#101119','#ffc281',233,215)
+paint('IncSearch','#101119','#70f4ff',233,123)
 paint('NomoDim','#97a2bd','#191d2c',146,235)
 paint('NomoFocus','#f1f3ff','#344061',255,60)
 paint('NomoHot','#ffc281','#191d2c',215,235)
@@ -83,6 +85,7 @@ function _G.NomoStatus()
   local mode=({n='NORMAL',i='INSERT',v='VISUAL',V='LINES',c='COMMAND',R='REPLACE'})[vim.fn.mode()] or 'EDIT'
   local left=spec.history and '%#NomoBase# ◇ HISTORY ' or '%#NomoDraft# ◆ '..mode..' '
   local keys=spec.history and 'q Close' or 'F5 Review  F6 Cancel'
+  if w>118 then keys='F4 Wrap  '..keys end
   if w>62 then keys='gt Files  '..keys end
   if w>80 and spec.diff then keys='[c ]c Changes  '..keys end
   if w>105 and not spec.history then keys=(spec.diff and 'T AI  ' or '')..'Space+a Ask  '..keys end
@@ -99,6 +102,7 @@ local function panel(file,locked,label)
   vim.wo.number=true
   vim.wo.cursorline=true
   vim.wo.wrap=false
+  vim.wo.breakindent=true
   local f=spec.files[vim.fn.tabpagenr()]
   local role=label=='AI PROPOSAL' and 'NomoAI' or locked and 'NomoBase' or 'NomoDraft'
   vim.wo.winbar='%#'..role..'# '..(locked and '◇ ' or '◆ ')..label..' %*  %<'..escape(f.label)..'%=%m '
@@ -144,6 +148,12 @@ if not spec.history then
     end)
   end
 end
+vim.keymap.set('n','<F4>',function()
+  local wrap=not vim.wo.wrap
+  for _,win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    vim.wo[win].wrap=wrap
+  end
+end)
 vim.keymap.set('n','<F5>',spec.history and '<cmd>qa!<CR>' or '<cmd>wall<CR><cmd>qa<CR>')
 vim.keymap.set('n','<F6>','<cmd>cq<CR>')
 if spec.history then vim.keymap.set('n','q','<cmd>qa!<CR>') end
