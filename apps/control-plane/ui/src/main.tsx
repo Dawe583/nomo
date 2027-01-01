@@ -551,11 +551,12 @@ function App({
   );
   if (path === "/demo" && !demo.data?.available)
     return (
-      <div className="app-loading" role="status">
+      <main className="app-loading">
         {demo.error ? (
           <ErrorBox error={demo.error} />
         ) : demo.data ? (
           <div className="app-recovery">
+            <h1>NOMO</h1>
             <p>
               {t("Demo nyní není dostupné.", "Demo is currently unavailable.")}
             </p>
@@ -564,9 +565,9 @@ function App({
             </button>
           </div>
         ) : (
-          t("Načítání dema…", "Loading demo…")
+          <p role="status">{t("Načítání dema…", "Loading demo…")}</p>
         )}
-      </div>
+      </main>
     );
   if (
     (path === "/demo" || (needsAuth && !privateLogin)) &&

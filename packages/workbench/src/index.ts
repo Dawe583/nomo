@@ -1469,6 +1469,13 @@ type ToolAuthorization = {
   };
 };
 
+/** The web composer opens a message with its permission mode, worded for the
+ * model. A conversation is named after what the person typed, not after that. */
+const MODE_PREFIX =
+  /^(?:Plánuj pouze\.|Plan only\.|Jen čtení\.|Read-only\.)[^\n]*\n\n/;
+export const conversationTitle = (prompt: string): string =>
+  prompt.replace(MODE_PREFIX, "").trim().slice(0, 80);
+
 /**
  * A direct project apply whose source outcome happened but whose signed
  * evidence could not be appended. It carries whether the source was actually
@@ -5413,7 +5420,7 @@ export class Workbench {
         project: project?.trim().slice(0, 160) || undefined,
         agent: selectedProfile?.id ?? selectedAgent?.id,
         createdAt: new Date().toISOString(),
-        title: prompt.trim().slice(0, 80),
+        title: conversationTitle(prompt),
         status: queued ? "queued" : "idle",
         ...(queued ? { runId: randomUUID() } : {}),
         events: [],
@@ -6538,19 +6545,16 @@ export class Workbench {
           ),
       );
     const result = page(all, query);
-    return {
-      ...result,
-      items: result.items.map((s) => ({
-        ...s,
-        events: [],
-        messageCount: s.events.filter(
-          (e) =>
-            e.type === "message.completed" ||
-            (!e.type && ["user", "assistant"].includes(e.kind)),
-        ).length,
-      })),
-      sessions: result.items.map((s) => ({ ...s, events: [] })),
-    };
+    const items = result.items.map((s) => ({
+      ...s,
+      events: [],
+      messageCount: s.events.filter(
+        (e) =>
+          e.type === "message.completed" ||
+          (!e.type && ["user", "assistant"].includes(e.kind)),
+      ).length,
+    }));
+    return { ...result, items, sessions: items };
   }
   allViews() {
     return [...this.sessions.values()].map((session) => this.view(session));
@@ -6995,7 +6999,7 @@ export class Workbench {
           provider: selectedConfig?.baseUrl,
           agent: selectedProfile?.id ?? selectedAgent?.id,
           createdAt: new Date().toISOString(),
-          title: trimmedPrompt.slice(0, 80),
+          title: conversationTitle(trimmedPrompt),
           status: "idle",
           events: [],
           continuationCount: 0,
