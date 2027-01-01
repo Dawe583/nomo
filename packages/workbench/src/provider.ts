@@ -505,7 +505,9 @@ export class CompatibleProvider implements ProviderClient {
     );
   }
   redact(text: string): string {
-    return this.config.apiKey
+    // "local-only" stands in for the key of a keyless endpoint. It is not a
+    // secret, and redacting it would cut the phrase out of ordinary answers.
+    return this.config.apiKey && this.config.apiKey !== "local-only"
       ? text.split(this.config.apiKey).join("[redacted]")
       : text;
   }
