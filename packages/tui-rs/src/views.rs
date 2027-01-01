@@ -480,6 +480,18 @@ impl Explorer {
     pub fn needs_checkout(&self) -> bool {
         matches!(self.page, Page::Map | Page::Git)
     }
+    pub fn selected_pr(&self) -> Option<u64> {
+        if self.page != Page::Git {
+            return None;
+        }
+        self.selected
+            .as_ref()?
+            .strip_prefix("GitHub/#")?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
     pub fn git_page(&self) -> bool {
         self.page == Page::Git
     }
@@ -893,7 +905,7 @@ impl Explorer {
             let hint = if self.page == Page::Map {
                 " Enter fold / inspect   r Review   Tab views   Esc"
             } else if self.page == Page::Git {
-                " W worktree   0 reset   P GitHub PRs   Enter detail   Tab   Esc"
+                " P GitHub PRs   D diff   W worktree   0 reset   Enter detail   Tab   Esc"
             } else if self.page == Page::Timeline && w < 54 {
                 " E/D Nvim  G Git  U Undo  Esc"
             } else if w < 54 {

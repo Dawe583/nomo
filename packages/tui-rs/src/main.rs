@@ -228,6 +228,7 @@ mod theme;
 mod review;
 mod views;
 mod orbit;
+mod patch_reader;
 pub mod toast;
 
 use crossterm::{
@@ -1611,6 +1612,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut prompt_history = PromptHistory::default();
     let mut markdown_cache = render::MarkdownCache::new();
     let mut git_target: Option<String> = None;
+    let mut patch_reader:Option<patch_reader::Reader>=None;
     let mut pr_job: Option<std::thread::JoinHandle<Vec<String>>> = None;
     let mut git_job: Option<std::thread::JoinHandle<orbit::Snapshot>> = None;
     let mut next_git = std::time::Instant::now();
@@ -2803,6 +2805,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // derives from: a session change closes it and cancels any
             // in-flight lazy request, the answer for the old workspace can
             // never land in the new one.
+            patch_reader=None;
             diff_viewer = None;
             diff_pending = None;
             // The tools panel is session-scoped like usage and documents:
@@ -2909,6 +2912,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             thread::sleep(Duration::from_millis(20));
             continue;
         }
+        if patch_reader.as_mut().is_some_and(|reader|reader.ready()){redraw=true;}
         if pr_job.as_ref().is_some_and(|job| job.is_finished()) {
             app.github_pulls = pr_job.take().unwrap().join().unwrap_or_default();
             redraw = true;
@@ -3628,6 +3632,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     surface.decorate(&mut lines,size.0 as usize,&symbols,ui_theme,&app,motion_frame);
                 }
             }
+            if let Some(reader)=patch_reader.as_mut(){reader.paint(&mut lines,size.0 as usize,&symbols,ui_theme);}
             // The live selection composites reverse video into the painted
             // rows at cell precision, after every overlay: the highlight
             // covers exactly what the operator sees, exactly the TypeScript
@@ -3766,6 +3771,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Resolve physical input before translating dashboard clicks to navigation keys.
         let input = event::read()?;
+        if let Some(reader)=patch_reader.as_mut(){
+            if let Event::Key(key)=input{
+                if key.kind==KeyEventKind::Press && reader.key(key.code){patch_reader=None;}
+            }
+            redraw=true;
+            continue;
+        }
         // The connect overlay owns keys, paste and mouse while open, so a key
         // can never reach the composer or a decision underneath it.
         if let Some(overlay) = connect_overlay.as_mut() {
@@ -4413,6 +4425,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // staged, s/u switch the side. The staged flags are purely
                 // client-local review cosmetics (R39 finding: no mutation
                 // consumes them), exactly as TS.
+                if let Some(viewer)=diff_viewer.as_ref(){
+                    if matches!(key.code,KeyCode::Char('F')|KeyCode::PageDown|KeyCode::End){
+                        if let Some(view)=viewer.view.as_ref(){
+                            let rows=view.hunks.iter().flat_map(|h|h.rows.iter().cloned()).collect();
+                            let mut reader=patch_reader::Reader::new(viewer.path.clone(),rows);
+                            if key.code!=KeyCode::Char('F'){
+                                let mut scratch=vec![render::FrameRow::plain(String::new());size.1 as usize];
+                                reader.paint(&mut scratch,size.0 as usize,&symbols,ui_theme);
+                                reader.key(key.code);
+                            }
+                            patch_reader=Some(reader);
+                            redraw=true;
+                        }
+                        continue;
+                    }
+                }
                 if diff_viewer.is_some() {
                     enum DiffKey {
                         Close,
@@ -5627,6 +5655,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(view) = explorer.as_mut() {
+                    if key.code==KeyCode::Char('D') && view.selected_pr().is_some(){
+                        patch_reader=Some(patch_reader::Reader::github(view.selected_pr().unwrap()));
+                        redraw=true;
+                        continue;
+                    }
                     if view.git_page() && key.code == KeyCode::Char('P') {
                         if pr_job.is_none() {
                             pr_job = std::thread::Builder::new().name("orbit-pr".into()).spawn(orbit::pull_requests).ok();

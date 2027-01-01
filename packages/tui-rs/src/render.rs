@@ -9946,7 +9946,17 @@ pub fn myers_ops(a: &[String], b: &[String]) -> Vec<MyersOp> {
             .map(|line| MyersOp::Removed(line.clone()))
             .collect();
     }
-    if n.checked_mul(m).is_none_or(|product| product > 4_000_000) {
+    if n + m > 4096 || n.checked_mul(m).is_none_or(|product| product > 4_000_000) {
+        // Preserve unchanged edges even for files too large for the trace.
+        let start = a.iter().zip(b).take_while(|(l,r)| l == r).count();
+        let end = a[start..].iter().rev().zip(b[start..].iter().rev())
+            .take_while(|(l,r)| l == r).count();
+        if start + end > 0 {
+            let mut out: Vec<_> = a[..start].iter().cloned().map(MyersOp::Context).collect();
+            out.extend(myers_ops(&a[start..n-end], &b[start..m-end]));
+            out.extend(a[n-end..].iter().cloned().map(MyersOp::Context));
+            return out;
+        }
         let mut ops: Vec<MyersOp> = a
             .iter()
             .map(|line| MyersOp::Removed(line.clone()))
@@ -10158,7 +10168,7 @@ pub struct DiffViewState {
 
 /// buildDiffView parity: unified diff at context 3, hunks all staged.
 pub fn build_diff_view(before: &str, after: &str) -> DiffViewState {
-    let rows = myers_unified(before, after, 3, 200);
+    let rows = myers_unified(before, after, 3, usize::MAX);
     let hunks = split_diff_hunks(&rows)
         .into_iter()
         .map(|rows| DiffHunkState { staged: true, rows })
@@ -10389,7 +10399,7 @@ pub fn render_diff_panel(state: &DiffViewState, width: usize, height: usize) -> 
     if safe_height == 1 {
         return vec![header];
     }
-    let footer = "j/k move hunk  space toggle stage  s split  u unified".to_string();
+    let footer = "j/k move hunk  space toggle stage  s split  u unified  F full".to_string();
     if safe_height == 2 {
         return vec![header, footer];
     }

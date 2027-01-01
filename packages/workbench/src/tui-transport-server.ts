@@ -4030,18 +4030,10 @@ export function createTuiTransportServer(
           );
         const before = operation.before ?? "[does not exist]";
         const after = operation.after ?? "[does not exist]";
-        // Content truncation of a review surface is a lie: before/after are
-        // bounded by the wire caps, and a single operation whose combined
-        // content would exceed the review cap refuses honestly with the size
-        // named rather than truncating silently. 256000 is the workspace's
-        // own per-file bound, the same scale document-content validates.
-        const DIFF_REVIEW_MAX_BYTES = 256_000;
-        const combinedBytes =
-          Buffer.byteLength(before, "utf8") + Buffer.byteLength(after, "utf8");
-        if (combinedBytes > DIFF_REVIEW_MAX_BYTES)
-          throw new Error(
-            `operation ${intent.operationId} carries ${combinedBytes} bytes of before/after content, over the ${DIFF_REVIEW_MAX_BYTES} byte diff-review cap - review it in the workspace directly, the viewer refuses to truncate a review surface`,
-          );
+        // A lazy review can contain two independently valid documents.
+        // Match the protocol's per-side UTF-16 limit, including non-ASCII text.
+        if (before.length > 256_000 || after.length > 256_000)
+          throw new Error("Document exceeds the per-version review limit.");
         emit({
           type: "documents.diff-result",
           result: {

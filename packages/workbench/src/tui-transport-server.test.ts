@@ -5239,12 +5239,8 @@ test("documents.diff rejects an operation outside the caller session workspace",
   void other;
 });
 
-test("documents.diff refuses an oversized operation honestly with the size named", async (t) => {
+test("documents.diff returns both complete versions beyond the former combined cap", async (t) => {
   const { fixture, session } = await seedUndoFixture(t);
-  // Two writes at 200k each: before and after combined carry ~400k bytes,
-  // over the 256000 byte review cap. Both writes land within the workspace
-  // per-file bound, so the cap the operation trips is exactly the
-  // combined-review bound.
   const bigOne = "x".repeat(200_000);
   const bigTwo = "y".repeat(200_000);
   await fixture.app.editDocument(session.id, {
@@ -5264,27 +5260,10 @@ test("documents.diff refuses an oversized operation honestly with the size named
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
   const answer = await diffResult(peer, big.id);
-  assert.equal(
-    answer.event.type,
-    "intent.rejected",
-    "the oversized operation refuses",
-  );
-  if (answer.event.type !== "intent.rejected") throw new Error("unreachable");
-  assert.match(
-    answer.event.error.message,
-    /400000 bytes/,
-    `the refusal names the size honestly: ${answer.event.error.message.slice(0, 160)}`,
-  );
-  assert.match(answer.event.error.message, /256000 byte diff-review cap/);
-  assert.equal(
-    eventsOf(peer.envelopes, "documents.diff-result").filter(
-      (envelope) =>
-        envelope.event.type === "documents.diff-result" &&
-        envelope.event.result.operationId === big.id,
-    ).length,
-    0,
-    "no truncated content ever crosses for the oversized operation",
-  );
+  assert.equal(answer.event.type, "documents.diff-result");
+  if (answer.event.type !== "documents.diff-result") throw new Error("unreachable");
+  assert.equal(answer.event.result.before, bigOne);
+  assert.equal(answer.event.result.after, bigTwo);
 });
 
 // --- P2-2 in-flight joins: concurrent same-key intents inside one drain -----

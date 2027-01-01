@@ -295,7 +295,7 @@ pub fn pull_requests() -> Vec<String> {
             "--state",
             "all",
             "--json",
-            "number,state,isDraft,headRefName",
+            "number,state,isDraft,headRefName,baseRefName,title,additions,deletions",
         ])
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -315,14 +315,18 @@ pub fn pull_requests() -> Vec<String> {
     rows.into_iter()
         .map(|r| {
             format!(
-                "#{}  {}  {}",
+                "#{}  {}  +{} -{}  {}  ·  {} → {}",
                 r["number"],
                 if r["isDraft"] == true && r["state"] == "OPEN" {
                     "DRAFT"
                 } else {
                     r["state"].as_str().unwrap_or("?")
                 },
-                r["headRefName"].as_str().unwrap_or("?")
+                r["additions"],
+                r["deletions"],
+                r["title"].as_str().unwrap_or("?"),
+                r["headRefName"].as_str().unwrap_or("?"),
+                r["baseRefName"].as_str().unwrap_or("?")
             )
         })
         .collect()
@@ -359,4 +363,30 @@ mod tests {
             Some("First text 340 ms  48 chars/s")
         );
     }
+}
+
+pub fn pull_diff(number: u64) -> Result<String, String> {
+    let remote =
+        read_git(std::path::Path::new("."), &["remote", "get-url", "origin"]).unwrap_or_default();
+    let slug = github_slug(&remote).ok_or("Missing GitHub origin")?;
+    let result = Command::new("gh")
+        .args([
+            "pr",
+            "diff",
+            &number.to_string(),
+            "--repo",
+            &format!("github.com/{slug}"),
+            "--color",
+            "never",
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "Cannot start gh")?;
+    if !result.status.success() {
+        return Err("GitHub did not return this diff. Check gh auth and the PR size.".into());
+    }
+    String::from_utf8(result.stdout).map_err(|_| "Diff contains non-UTF-8 data".into())
 }
