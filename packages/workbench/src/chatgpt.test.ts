@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatGptProvider, chatGptAccessToken, planUsageBody, signInWithChatGpt } from "./chatgpt.ts";
@@ -85,4 +85,44 @@ test("only listed models are offered", async () => {
   const provider = new ChatGptProvider(flow.directory, (async () =>
     Response.json({ models: [{ slug: "a", display_name: "A", visibility: "list" }, { slug: "b", visibility: "hide" }] })) as typeof fetch);
   assert.deepEqual(await provider.models(), [{ id: "a", name: "A" }]);
+});
+
+test("a token refused before expiry is refreshed once and the call repeated", async () => {
+  const flow = await signIn("chatgpt.tokens.use.direct");
+  await flow.done;
+  const used: string[] = [];
+  const provider = new ChatGptProvider(flow.directory, (async (url: string | URL, init?: RequestInit) => {
+    if (!String(url).startsWith("https://api.openai.com/")) return flow.request(url, init);
+    used.push(new Headers(init?.headers).get("authorization")!);
+    return used.length === 1
+      ? new Response(null, { status: 401 })
+      : Response.json({ models: [{ slug: "a", visibility: "list" }] });
+  }) as typeof fetch);
+  assert.deepEqual(await provider.models(), [{ id: "a", name: "a" }]);
+  assert.deepEqual(used, ["Bearer access-1", "Bearer access-2"]);
+});
+
+test("an outage at the token endpoint does not ask for a new sign-in", async () => {
+  const flow = await signIn("chatgpt.tokens.use.direct", 1);
+  await flow.done;
+  await assert.rejects(
+    chatGptAccessToken(flow.directory, (async () => new Response(null, { status: 503 })) as typeof fetch),
+    (error: Error) => /Try again shortly/.test(error.message) && !/Sign in again/.test(error.message),
+  );
+  await assert.rejects(
+    chatGptAccessToken(flow.directory, (async () => { throw new TypeError("fetch failed"); }) as typeof fetch),
+    /Could not reach ChatGPT/,
+  );
+});
+
+test("a refresh token already spent by another process uses that process's result", async () => {
+  const flow = await signIn("chatgpt.tokens.use.direct", 1);
+  await flow.done;
+  const file = join(flow.directory, "account.json");
+  const account = JSON.parse(await readFile(file, "utf8"));
+  const request = (async () => {
+    await writeFile(file, JSON.stringify({ ...account, accessToken: "theirs", refreshToken: "rotated", expiresAt: Date.now() + 3600_000 }));
+    return new Response(null, { status: 400 });
+  }) as typeof fetch;
+  assert.equal(await chatGptAccessToken(flow.directory, request), "theirs");
 });
