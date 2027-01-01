@@ -293,7 +293,8 @@ nastavenými poskytovateli, ale sám se nepřipojí.
 `/providers`), vyber poskytovatele a zadej klíč do maskovaného pole.
 `/connect anthropic` to pole otevře rovnou. Klíč se před uložením ověří u
 poskytovatele a neúspěšný pokus ponechá předchozí nastavení. Anthropic se
-připojuje jen API klíčem. `/logout` v tomto klientovi zatím není; použij
+připojuje jen API klíčem. Ve stejné nabídce je přihlášení přes ChatGPT (Plus
+nebo Pro), které ve verzi 1.1.1 nebylo ověřené s živým účtem. `/logout` v tomto klientovi zatím není; použij
 `nomo tui --frontend ts`.
 
 **Uložený, pro operátora.** V GUI otevři **Nastavení**, pak **Poskytovatel
@@ -314,7 +315,7 @@ OpenCode Zen, OpenCode Go, Pollinations (zdarma, bez klíče), TokenRouter, Pute
 Gemini, Groq, DeepSeek, Vercel AI Gateway, Mistral, xAI, Together AI, Cerebras a
 Fireworks, plus lokální Ollama a LM Studio a vlastní OpenAI-kompatibilní
 endpoint. Nabídka `/connect` v terminálu má tentýž seznam bez NVIDIA NIM, Puter a
-vlastního endpointu a navíc OpenAI s API klíčem.
+vlastního endpointu a navíc OpenAI s API klíčem a přihlášení přes ChatGPT.
 Stav poskytovatele je jeden z: `Připraven`, `Vyžaduje nastavení`, `Limit
 poskytovatele` (s nejčasnějším zkušením s retry), `Nedostupný`.
 
@@ -413,8 +414,10 @@ Konfigurace prostoru: `/policy`, `/tools`, `/models`, `/permissions` (také `/mc
 `/project <ID|none>`, `/project-file <cesta.json>`, `/agents`, `/agent <ID>`,
 `/agent-file <cesta.json>`, `/revoke-agent <ID>`.
 
-Poskytovatelé: `/providers`, `/model <přesné-ID>`, `/connect <source-ID>` (také
-`/login`), `/logout`. `/role` vypíše role modelů, `/role set NÁZEV MODEL-ID`
+Poskytovatelé: `/model <přesné-ID>`. Ve výchozím klientovi `/connect` (také
+`/providers`, `/login`) otevře nabídku poskytovatelů z oddílu 6. S
+`--frontend ts` vypíše `/providers` zdroje, `/connect <source-ID>` jeden
+naimportuje a `/logout` ho odpojí. `/role` vypíše role modelů, `/role set NÁZEV MODEL-ID`
 přiřadí model roli, `/role remove NÁZEV` jedno přiřazení smaže.
 `/image cesta` vybere lokální PNG, JPEG, GIF nebo WebP k revizi, `/image remove
 [číslo|all]` vybrané obrázky zahodí; soubory se odesílají jen s textovým
@@ -425,7 +428,8 @@ Schvalování a obnova: `/approvals`, `/approve [hold-ID] [důvod...]`, `/deny
 `/verify`, `/document <cesta>`, `/attest`, `/export <ledger|chat|document>`.
 
 Nastavení a diagnostika: `/doctor`, `/init`, `/conformance`, `/health`,
-`/discover`, `/harness <cloud|prime-agent>`.
+`/discover`. S `--frontend ts` přepíná `/harness <cloud|prime-agent>` mezi dvěma
+externími binárkami agentů.
 
 `/usage` je measured model usage, `/diff-next` posune další outstanding
 operaci ve stejném filtrovaném diff seznamu, `/settings` otevře interaktivní
@@ -442,11 +446,22 @@ lokální sessions agenta, zruší local grants a zapíše signed evidence jen n
 Workbenchu. Není to fleet-wide revocation, protože NOMO nemá node inventory ani
 acknowledgement barrier.
 
-Samotný harness: `/harness scores` ukazuje, co harness změřil, `/harness
-review` žádá o revizi ihned a `/harness approve <digest>` a `/harness reject
-<digest> [důvod...]` rozhodují návrh. Návrh zůstává neúčinný, dokud není
-pojmenován přesný jeho digest, a digest, který nikdo nenavrhl, je odmítnut
-jménem.
+Samotný harness: `/harness scores` ukazuje, co harness změřil. Návrh zůstává
+neúčinný, dokud ho neschválíš, a schválené lekce se přenášejí do dalších
+konverzací.
+
+Ve výchozím klientovi `/harness list` ukáže čekající návrhy a
+`/harness approve <číslo>` nebo `/harness reject <číslo>` jeden rozhodne.
+`/harness progress` spočítá opravené odpovědi a odmítnutá volání před první
+schválenou lekcí a po ní. Je to jen počet, ne důkaz, že rozdíl způsobila lekce.
+`/harness style` porovná až tři stylové instrukce, každou do 300 znaků:
+`style add <text>`, `/harness style` zobrazí sadu, `style start` a potom
+`style use`, pokud je některá navržená. `style off` porovnávání zastaví a
+`style clear` instrukce smaže. Žádné váhy modelu se netrénují.
+
+S `--frontend ts` žádá `/harness review` o revizi ihned a
+`/harness approve <digest>` a `/harness reject <digest> [důvod...]` rozhodnou
+návrh. `progress` a `style` v tomto frontendu nejsou.
 
 Každý příkaz výše bere argument na stejném místě; spuštění bez argumentu vypíše
 svoji vlastníusage řádek, než by selhalo nečitelně. Příkaz bez argumentu vůbec

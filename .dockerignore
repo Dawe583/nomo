@@ -1,0 +1,8 @@
+.git
+**/node_modules
+**/dist
+**/target
+**/.env
+**/.env.*
+.nomo/*
+!.nomo/work-state.json
