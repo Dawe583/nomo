@@ -327,6 +327,7 @@ The development binary is `node packages/cli/bin/nomo.mjs`. A packaged release e
 | Control plane API and UI | `apps/control-plane` | Closed and paid. Carries its own `LICENSE`. |
 | Native iOS companion | `apps/apple` | Generated from `apps/apple/project.yml`. |
 | Hosted cloud | `cloud` | Closed and paid. The account broker, encrypted document store, entitlement gate and merchant of record. |
+| Paid channels | `paid` | Closed and paid. The Slack approval channel. Carries its own `LICENSE`. |
 
 ### Beta scope
 
@@ -372,7 +373,7 @@ See [`docs/BETA.md`](docs/BETA.md) for supported features, verification evidence
 
 The **Apache 2.0** licence covers the registry, ledger, proxy, policy engine, CLI, connectors and standalone verifier. Full text is in [`LICENSE`](LICENSE); the registry's own caveat travels in [`NOTICE`](NOTICE) and with the data wherever the data goes.
 
-`apps/control-plane` and `cloud` are the closed, paid parts and are **not** covered by the root licence; each carries its own `LICENSE`. `cloud` is the hosted server: the account broker, the encrypted store behind customer documents, the entitlement gate and the merchant of record. It reads the open spine rather than replacing it, so the part that decides whether an agent's write is allowed stays readable. The line is in [`docs/DECISIONS.md`](docs/DECISIONS.md) section 5, along with the rule it exists to hold: **a feature never moves from open to paid.**
+`apps/control-plane`, `cloud` and `paid` are the closed, paid parts and are **not** covered by the root licence; each carries its own `LICENSE`. `paid` holds the Slack approval channel. `cloud` is the hosted server: the account broker, the encrypted store behind customer documents, the entitlement gate and the merchant of record. It reads the open spine rather than replacing it, so the part that decides whether an agent's write is allowed stays readable. The line is in [`docs/DECISIONS.md`](docs/DECISIONS.md) section 5, along with the rule it exists to hold: **a feature never moves from open to paid.**
 
 The source-only `@nomo/verifier` package has zero dependencies and runs independently of the NOMO runtime.
 
