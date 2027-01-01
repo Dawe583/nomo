@@ -1050,6 +1050,17 @@ test("a step another job holds keeps its connected branch out of the plan", asyn
   assert.deepEqual(unblocked.residuals, []);
 });
 
+// A same-bytes rewrite is visible only through the file's timestamps, and some
+// filesystems step those in milliseconds: a rewrite inside the same step as the
+// inverse leaves no trace to detect. Rewrite until the timestamp has moved, so
+// the test always exercises an ABA that can be observed.
+async function rewriteSameBytes(path: string, bytes: string) {
+  const before = (await stat(path, { bigint: true })).mtimeNs;
+  do {
+    await writeFile(path, bytes);
+  } while ((await stat(path, { bigint: true })).mtimeNs === before);
+}
+
 async function filesystemFixture(
   t: import("node:test").TestContext,
   tamperBetweenSteps = false,
@@ -1069,7 +1080,7 @@ async function filesystemFixture(
       const result = await filesystem.recover(prepared, outcome, recoveryId);
       recoverCalls++;
       if (tamperBetweenSteps && recoverCalls === 1)
-        await writeFile(join(root, "shared.txt"), "first");
+        await rewriteSameBytes(join(root, "shared.txt"), "first");
       return result;
     },
   };
