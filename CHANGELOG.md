@@ -2,6 +2,26 @@
 
 All notable user-facing changes since the first repository commit.
 
+## 1.1.1 - 2027-01-01
+
+### Added
+
+- `/harness progress` shows corrections and refused calls before and after approved lessons.
+- `/harness style` compares up to three style instructions you write and suggests one. It applies only after you approve it. No model weights are trained.
+- The local MCP HTTP proxy can register OAuth clients with exact redirects.
+
+### Changed
+
+- Built-in tools are now named `nomo_*`. The old `void_*` names still work in saved profiles, policies and ledgers.
+
+### Security
+
+- Updated dependencies to clear the critical and high advisories, including the MCP SDK.
+
+### Fixed
+
+- The verifier is stricter about UTF-8 and JSON encoding, and attestation and anchor checks now verify entry signatures.
+
 ## 1.1.0 - 2026-12-31
 
 ### Added
