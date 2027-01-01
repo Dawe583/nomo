@@ -1,5 +1,9 @@
 # GitHub Packages
 
+`@dawe583/nomo` has not been published yet. To install NOMO today, use the
+release command in the [README](../README.md#install). The rest of this page
+describes the GitHub Packages path.
+
 The installable NOMO CLI is distributed as `@dawe583/nomo`. Its source remains
 the private `@nomo/cli` workspace package. A staging script bundles the CLI,
 copies its required assets, and writes the GitHub Packages manifest without
