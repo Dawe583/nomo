@@ -5576,6 +5576,16 @@ export class Workbench {
       throw new Error(
         `Concurrent run limit reached (${this.harness.maxConcurrentRuns}). Wait for a running session to finish or increase the limit.`,
       );
+    // Older builds stored rejected batches before validating their names.
+    // Only this exact pre-dispatch failure is safe to remove from model context.
+    // Keep all user-visible events and never replay an incomplete execution.
+    const tail = session.messages.at(-1);
+    if (session.view.status === "failed" && tail?.role === "assistant" &&
+        tail.tool_calls?.length &&
+        session.view.events.findLast(e => e.kind === "error")?.text ===
+          "Provider requested a tool outside the approved MCP catalog.") {
+      session.messages.pop();
+    }
     const lastAssistant = [...session.messages]
       .reverse()
       .find((m) => m.role === "assistant");
@@ -12721,6 +12731,32 @@ export class Workbench {
         ]);
         if (session.controller.signal.aborted) return;
         flushDeltas();
+        if (
+          (reply.message.tool_calls?.length ?? 0) >
+          this.harness.maxToolCallsPerTurn
+        )
+          throw new Error(
+            `Provider exceeded the ${this.harness.maxToolCallsPerTurn}-tool batch limit.`,
+          );
+        const validatedCalls = (reply.message.tool_calls ?? []).map((call) => {
+          const tool =
+            mapping.get(call.function.name) ??
+            canonicalTools.get(call.function.name) ??
+            undefined;
+          if (!tool?.name)
+            throw new Error(
+              "Provider requested a tool outside the approved MCP catalog.",
+            );
+          let args: unknown;
+          try {
+            args = JSON.parse(call.function.arguments);
+          } catch {
+            throw new Error("Provider returned malformed tool arguments.");
+          }
+          if (!args || typeof args !== "object" || Array.isArray(args))
+            throw new Error("Tool arguments must be an object.");
+          return { call, tool, args: args as JsonObject };
+        });
         session.messages.push(reply.message);
         this.checkContextBudget(session, tools, 0);
         if (provider === this.provider) this.providerFailureState = null;
@@ -12787,13 +12823,6 @@ export class Workbench {
               session.view.runTokenCount + reply.usage.total_tokens,
           };
         }
-        if (
-          (reply.message.tool_calls?.length ?? 0) >
-          this.harness.maxToolCallsPerTurn
-        )
-          throw new Error(
-            `Provider exceeded the ${this.harness.maxToolCallsPerTurn}-tool batch limit.`,
-          );
         if (!reply.message.tool_calls?.length) {
           if(editing && session.view.runId && this.projectAccess===binding && reply.message.content)
             session.editPreview={runId:session.view.runId,...(target?{target}:{})};
@@ -12802,25 +12831,6 @@ export class Workbench {
           return;
         }
         if (session.controller.signal.aborted) return;
-        const validatedCalls = reply.message.tool_calls.map((call) => {
-          const tool =
-            mapping.get(call.function.name) ??
-            canonicalTools.get(call.function.name) ??
-            undefined;
-          if (!tool?.name)
-            throw new Error(
-              "Provider requested a tool outside the approved MCP catalog.",
-            );
-          let args: unknown;
-          try {
-            args = JSON.parse(call.function.arguments);
-          } catch {
-            throw new Error("Provider returned malformed tool arguments.");
-          }
-          if (!args || typeof args !== "object" || Array.isArray(args))
-            throw new Error("Tool arguments must be an object.");
-          return { call, tool, args: args as JsonObject };
-        });
         for (const [
           callIndex,
           { call, tool, args },

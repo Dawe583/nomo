@@ -2992,15 +2992,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 && search_input.is_none()
                 && search_state.is_none()
                 && editing.is_none()
-                && app.pending_approvals().is_empty()
-                && render::failed_run_rail_row(
-                    &app,
-                    dismissed_run_error
-                        .as_ref()
-                        .filter(|(session, _)| session == &app.session_id)
-                        .map(|(_, seq)| *seq),
-                )
-                .is_none();
+                && app.pending_approvals().is_empty();
             nav_clicks = chat_base_visible
                 && editing.is_none()
                 && search_input.is_none()
@@ -3867,6 +3859,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 _ => false,
             };
             if enter_editor {
+                if let Some(error) = render::failed_run_rail_row(&app, None) {
+                    dismissed_run_error = Some((app.session_id.clone(), error.seq));
+                }
                 composer_draft_key = draft_key_for(&app);
                 let mut buffer = Composer::new();
                 buffer.set(

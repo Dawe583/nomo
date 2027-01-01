@@ -42,6 +42,10 @@ function callingProvider(pick: (tools: { function: { name: string; description: 
     if (String(url).endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     const body = JSON.parse(String(init?.body ?? "{}"));
     const messages = (body.messages ?? []) as { role: string }[];
+    if (messages.filter(m => m.role === "user").length > 1) {
+      assert.ok(!messages.some(m => "tool_calls" in m));
+      return Response.json({ choices: [{message: {role:"assistant", content:"recovered"}, finish_reason:"stop"}] });
+    }
     if (messages.some((message) => message.role === "tool"))
       return Response.json({ choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }] });
     return Response.json({ choices: [{ message: { role: "assistant",
@@ -95,6 +99,10 @@ test("a tool the provider invented never reaches the connector", async (t) => {
       .get(session.id)
       ?.events.some((event) => /outside the approved MCP catalog/.test(event.text)),
   );
+  app.send(session.id, "Continue without tools");
+  await app.settled();
+  assert.equal(app.get(session.id)?.status, "idle");
+  assert.ok(!server.methods.includes("tools/call"));
 });
 
 test("a deny rule stops the call and the connector never sees it", async (t) => {
