@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { defaultHarnessSettings, type HarnessSettings } from "./harness-settings.ts";
 import { OpenAIResponsesAdapter } from "./provider-adapters/openai-responses.ts";
 import type { ProviderClient } from "./provider-adapters/types.ts";
-import type { Model } from "./provider.ts";
+import { ProviderRequestError, type Model } from "./provider.ts";
 
 const ISSUER = "https://auth.openai.com";
 const AUTHORIZE_URL = `${ISSUER}/api/accounts/authorize`;
@@ -69,18 +69,30 @@ type TokenReply = {
 };
 
 async function tokenRequest(request: typeof fetch, form: Record<string, string>): Promise<TokenReply> {
-  const response = await request(TOKEN_URL, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(form).toString(),
-    redirect: "error",
-    signal: AbortSignal.timeout(20_000),
-  });
+  let response: Response;
+  try {
+    response = await request(TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(form).toString(),
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    throw new Error("Could not reach ChatGPT sign-in. Check your connection and try again.");
+  }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
+    // An outage or rate limit keeps the saved sign-in; only a refusal asks for a new one.
+    if (response.status === 429 || response.status >= 500)
+      throw new Error(`ChatGPT sign-in is unavailable right now (HTTP ${response.status}). Try again shortly.`);
     throw new Error(`ChatGPT sign-in was refused (HTTP ${response.status}). Sign in again with /connect chatgpt.`);
   }
-  return (await response.json()) as TokenReply;
+  try {
+    return (await response.json()) as TokenReply;
+  } catch {
+    throw new Error("ChatGPT sign-in returned an unreadable reply. Try again.");
+  }
 }
 
 /** Signature, issuer, audience, expiry and nonce, all before anything is kept. */
@@ -221,20 +233,37 @@ export async function signInWithChatGpt(
 
 const refreshes = new Map<string, Promise<string>>();
 
-/** A live access token. Refreshes are serialized because the token rotates. */
-export function chatGptAccessToken(directory: string, request: typeof fetch = fetch): Promise<string> {
+const fresh = (account: ChatGptAccount) => account.expiresAt - Date.now() > 60_000;
+
+/**
+ * A live access token. Refreshes are serialized because the token rotates.
+ * `rejected` is a token the API refused before its expiry, so it is replaced.
+ */
+export function chatGptAccessToken(
+  directory: string,
+  request: typeof fetch = fetch,
+  rejected?: string,
+): Promise<string> {
   const pending = refreshes.get(directory);
   if (pending) return pending;
   const next = (async () => {
     const account = await load<ChatGptAccount>(directory, "account.json");
     if (!account) throw new Error("No ChatGPT account is signed in. Use /connect chatgpt.");
-    if (account.expiresAt - Date.now() > 60_000) return account.accessToken;
-    const tokens = await tokenRequest(request, {
-      grant_type: "refresh_token",
-      client_id: account.clientId,
-      refresh_token: account.refreshToken,
-      resource: CHATGPT_BASE_URL,
-    });
+    if (fresh(account) && account.accessToken !== rejected) return account.accessToken;
+    let tokens: TokenReply;
+    try {
+      tokens = await tokenRequest(request, {
+        grant_type: "refresh_token",
+        client_id: account.clientId,
+        refresh_token: account.refreshToken,
+        resource: CHATGPT_BASE_URL,
+      });
+    } catch (error) {
+      // A second NOMO on this machine may have spent the refresh token first.
+      const other = await load<ChatGptAccount>(directory, "account.json");
+      if (other && other.refreshToken !== account.refreshToken && fresh(other)) return other.accessToken;
+      throw error;
+    }
     if (typeof tokens.access_token !== "string") throw new Error("ChatGPT sign-in expired. Use /connect chatgpt.");
     await save(directory, "account.json", {
       ...account,
@@ -284,13 +313,30 @@ export class ChatGptProvider implements ProviderClient {
     this.settings = settings;
   }
 
-  async models(): Promise<readonly Model[]> {
+  /** Run once, and once more with a new token if this one was refused. */
+  private async authorized<T>(run: (token: string) => Promise<T>, refused: (value: unknown) => boolean): Promise<T> {
     const token = await chatGptAccessToken(this.directory, this.request);
-    const response = await this.request(`${CHATGPT_BASE_URL}/models`, {
-      headers: { authorization: `Bearer ${token}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    });
+    this.seen = token;
+    try {
+      const result = await run(token);
+      if (!refused(result)) return result;
+    } catch (error) {
+      if (!refused(error)) throw error;
+    }
+    this.seen = await chatGptAccessToken(this.directory, this.request, token);
+    return run(this.seen);
+  }
+
+  async models(): Promise<readonly Model[]> {
+    const response = await this.authorized(
+      (token) =>
+        this.request(`${CHATGPT_BASE_URL}/models`, {
+          headers: { authorization: `Bearer ${token}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(15_000),
+        }),
+      (value) => value instanceof Response && value.status === 401,
+    );
     if (!response.ok) throw new Error(`ChatGPT model list failed (HTTP ${response.status}).`);
     const body = (await response.json()) as {
       models?: Array<{ slug?: unknown; display_name?: unknown; visibility?: unknown }>;
@@ -304,9 +350,7 @@ export class ChatGptProvider implements ProviderClient {
 
   async complete(...args: Parameters<ProviderClient["complete"]>): ReturnType<ProviderClient["complete"]> {
     const [model, messages, tools, signal, onDelta, onReasoning, options] = args;
-    const token = await chatGptAccessToken(this.directory, this.request);
-    this.seen = token;
-    const adapter = new OpenAIResponsesAdapter(
+    const send = (token: string) => new OpenAIResponsesAdapter(
       {
         providerId: "openai",
         transport: "openai-responses",
@@ -317,9 +361,10 @@ export class ChatGptProvider implements ProviderClient {
       (url, init) =>
         this.request(url, { ...init, body: JSON.stringify(planUsageBody(JSON.parse(String(init?.body)))) }),
       this.settings,
-    );
     // The route only streams, so a caller with no listener still gets one.
-    return adapter.complete(model, messages, tools, signal, onDelta ?? (() => {}), onReasoning, options);
+    ).complete(model, messages, tools, signal, onDelta ?? (() => {}), onReasoning, options);
+    // A 401 arrives before any text, so nothing is shown twice.
+    return this.authorized(send, (value) => value instanceof ProviderRequestError && value.status === 401);
   }
 
   redact(text: string): string {

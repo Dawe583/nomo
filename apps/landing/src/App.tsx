@@ -10,6 +10,7 @@ import { Backdrop } from "./components/Backdrop";
 import { Facts } from "./components/Facts";
 import { Console } from "./components/Console";
 import { GateArt } from "./components/GateArt";
+import { Learning } from "./components/Learning";
 import { Product } from "./components/Product";
 import { Classes, Pipeline } from "./components/Story";
 import { Compare, Terminal } from "./components/Proof";
@@ -84,6 +85,7 @@ export default function App() {
           <Classes />
           <Compare />
           <Terminal />
+          <Learning />
           <Surfaces />
           <Audience />
           <Install />

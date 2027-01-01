@@ -3,7 +3,7 @@
   "name": "io.github.Dawe583/nomo",
   "title": "NOMO",
   "description": "NOMO development workspace for accountable AI tool calls, signed ledgers, and guarded replay.",
-  "version": "0.1.0",
+  "version": "1.1.1",
   "repository": {
     "url": "https://github.com/Dawe583/nomo",
     "source": "github",
