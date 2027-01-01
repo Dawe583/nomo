@@ -1,0 +1,23 @@
+name: tmp-windows-acl
+on:
+  pull_request:
+    paths:
+      - .github/workflows/tmp-windows-acl.yml
+permissions:
+  contents: read
+jobs:
+  acl:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --test packages/policy/src/approval-state.test.ts
