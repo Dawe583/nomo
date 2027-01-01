@@ -277,7 +277,9 @@ describe("runProxy", () => {
       lowRiskDispatched.then(() => true),
       new Promise<boolean>((resolve) => setTimeout(
         () => resolve(false),
-        platformTestTimeoutMs(1_000, 1_000),
+        // Approval only comes after this race, so a long window still proves the
+        // point. Windows appends take seconds each (PowerShell ACL checks).
+        platformTestTimeoutMs(1_000, 30_000),
       )),
     ]);
     held.resolve(held.list()[0]!.id, { kind: "approved" });

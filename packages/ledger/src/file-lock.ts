@@ -12,7 +12,10 @@ import { randomUUID } from "node:crypto";
 import { open, readFile, unlink } from "node:fs/promises";
 import { hostname } from "node:os";
 
-const WAIT_LIMIT_MS = 10_000;
+// How long one holder may keep the lock, not how long a caller may queue. On
+// Windows an append starts PowerShell several times for its ACL checks, so a
+// healthy holder keeps the lock for seconds.
+const WAIT_LIMIT_MS = process.platform === "win32" ? 60_000 : 10_000;
 
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
@@ -56,6 +59,18 @@ function isDead(owner: string): boolean {
   }
 }
 
+/** Windows can refuse a removal for a moment while a scanner has the file open. */
+async function release(path: string): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      return await unlink(path);
+    } catch (error) {
+      if (code(error) === "ENOENT") return;
+      await new Promise((done) => setTimeout(done, 10 * (attempt + 1)));
+    }
+  }
+}
+
 /**
  * Removes a dead owner's lock. A second file makes sure only one process does
  * it: two of them unlinking at once could delete the lock the first one had
@@ -78,10 +93,17 @@ export async function withFileLock<T>(
   waitLimitMs = WAIT_LIMIT_MS,
 ): Promise<T> {
   const owner = `${hostname()}\n${process.pid}\n${randomUUID()}`;
-  const deadline = Date.now() + waitLimitMs;
+  // The clock restarts each time the lock changes hands: a queue that is moving
+  // is not a stuck lock, however long it is.
+  let deadline = Date.now() + waitLimitMs;
+  let holder: string | null = null;
   while (!(await create(path, owner))) {
     const current = await read(path);
     if (current !== null && isDead(current)) await breakDead(path, owner);
+    if (current !== null && current !== holder) {
+      if (holder !== null) deadline = Date.now() + waitLimitMs;
+      holder = current;
+    }
     if (Date.now() > deadline) {
       throw new Error(
         `ledger is locked by another process; if none is running, remove ${path} and ${path}.break`,
@@ -93,6 +115,6 @@ export async function withFileLock<T>(
     return await run();
   } finally {
     // The record is already written; a failed removal shows up as a named lock error next time.
-    await unlink(path).catch(() => {});
+    await release(path);
   }
 }

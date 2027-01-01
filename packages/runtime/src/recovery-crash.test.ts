@@ -16,8 +16,8 @@ import {
   type RecoveryPlan,
 } from "./index.ts";
 
-const CHILD_MESSAGE_TIMEOUT_MS = process.platform === "win32" ? 90_000 : 15_000;
-const TEST_TIMEOUT_MS = process.platform === "win32" ? 180_000 : 25_000;
+const CHILD_MESSAGE_TIMEOUT_MS = process.platform === "win32" ? 240_000 : 15_000;
+const TEST_TIMEOUT_MS = process.platform === "win32" ? 420_000 : 25_000;
 
 // The chain worker announces over IPC that its inverse committed and then parks
 // so the parent can SIGKILL it there. `before` is the value it restored, which
