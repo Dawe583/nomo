@@ -50,7 +50,15 @@ export async function runApprovalsCommand(
     else if (pending.length === 0) io.stdout("no pending holds in state directory");
     else for (const record of pending) io.stdout(`${record.holdId} ${record.call.tool} ${record.call.klass} radius ${record.call.blastRadius ?? "unknown"} expires ${new Date(record.expiresAt).toISOString()}`);
     return 0;
-  } catch { io.stderr("could not read pending approvals: state unavailable or invalid"); return 1; }
+  } catch (error) {
+    // On a fresh install nothing has been held yet, so the default directory
+    // does not exist. A named directory that is missing stays an error.
+    if (args.defaultDir && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      io.stdout(args.json ? "[]" : "no pending holds in state directory");
+      return 0;
+    }
+    io.stderr("could not read pending approvals: state unavailable or invalid"); return 1;
+  }
 }
 
 function parseArgs(argv: readonly string[], approve: boolean, env: Readonly<NodeJS.ProcessEnv>) {
@@ -76,7 +84,8 @@ function parseArgs(argv: readonly string[], approve: boolean, env: Readonly<Node
   if (approve && (holdId === undefined || by === undefined)) throw new Error("usage: nomo approve <holdId> --by actor [--reason text] [--dir path] [--deny] [--json]");
   const workspace = env.NOMO_WORKSPACE ?? "default";
   if (dir === undefined && env.NOMO_APPROVALS_DIR === undefined && !/^[a-zA-Z0-9_-]+$/.test(workspace)) throw new Error("invalid workspace");
-  return { holdId, by, reason, deny, json, dir: dir ?? env.NOMO_APPROVALS_DIR ?? join(dataDir(homedir()), "approvals", workspace) };
+  const defaultDir = dir === undefined && env.NOMO_APPROVALS_DIR === undefined;
+  return { holdId, by, reason, deny, json, defaultDir, dir: dir ?? env.NOMO_APPROVALS_DIR ?? join(dataDir(homedir()), "approvals", workspace) };
 }
 
 function message(error: unknown): string { return error instanceof Error ? error.message : "invalid approval arguments"; }

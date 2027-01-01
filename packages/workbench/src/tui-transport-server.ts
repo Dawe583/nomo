@@ -587,6 +587,8 @@ async function connectPreset(
     const check = await fetcher(`${preset.baseUrl}/key`, {
       headers: { authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(15_000),
+    }).catch(() => {
+      throw new Error("Could not reach OpenRouter. Check your connection, nothing changed.");
     });
     if (!check.ok) throw new Error(`OpenRouter refused that key (${check.status}), nothing changed.`);
   }

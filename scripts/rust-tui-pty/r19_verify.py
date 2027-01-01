@@ -53,6 +53,7 @@ class ForkTui:
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_FIXTURE_STATE": str(self.state_path),
             # Seeds two workspace writes through the real editDocument path so
             # the ledger chain grows through genuine signed appends.
@@ -179,25 +180,23 @@ try:
         tui.type("l")
         tui.pump(1.2)
         text = tui.text()
-        check("panel shows LEDGER EVIDENCE", "LEDGER EVIDENCE" in text, tui.dump()[-1200:])
+        check("panel shows the ledger integrity view",
+              "LEDGER" in text and "Workspace integrity" in text, tui.dump()[-1200:])
         check("panel names the workspace", workspace in text, tui.dump()[-1200:])
-        check("entries count matches probe truth %d" % entries,
-              ("%d entries" % entries) in text, tui.dump()[-1200:])
-        check("verified count matches probe truth %d" % verified,
-              ("%d verified" % verified) in text, tui.dump()[-1200:])
-        check("corrupt count matches probe truth %d" % corrupt,
-              ("%d corrupt" % corrupt) in text, tui.dump()[-1200:])
-        check("unverified count matches probe truth %d" % unverified,
-              ("%d unverified" % unverified) in text, tui.dump()[-1200:])
-        check("counts labelled verification output",
-              "verification output" in text, tui.dump()[-1200:])
-        check("head hash short rides the panel", "head " in text, tui.dump()[-1200:])
-        check("record rows present", "seq" in text and "hash" in text and "status" in text,
+        for label, count in (("Entries", entries), ("Verified", verified),
+                             ("Corrupt", corrupt), ("Unverified", unverified)):
+            check("%s count matches probe truth %d" % (label.lower(), count),
+                  "%s %d " % (label, count) in text, tui.dump()[-1200:])
+        check("head hash short rides the panel", "Head #%d" % entries in text,
+              tui.dump()[-1200:])
+        check("record rows present",
+              "Recent records" in text and all(
+                  "#%d " % seq in text for seq in range(1, entries + 1)),
               tui.dump()[-1200:])
         check("seeded content never crosses the wire",
               "seeded ledger write" not in text, tui.dump()[-1200:])
         check("no key error wording on a resolving key",
-              "key unresolved" not in text, tui.dump()[-1200:])
+              "key unresolved" not in text.lower() and "0 key errors" in text, tui.dump()[-1200:])
 
         # scroll keys inside the panel must not corrupt the frame
         tui.send("\x1b[B")
@@ -210,14 +209,14 @@ try:
 
         tui.send("\x1b")
         tui.pump(0.9)
-        check("Esc closes the ledger panel", "LEDGER EVIDENCE" not in tui.text(), tui.dump()[-900:])
+        check("Esc closes the ledger panel", "Workspace integrity" not in tui.text(), tui.dump()[-900:])
 
         # /ledger slash path opens the same panel
         tui.type("i")
         tui.pump(0.3)
         tui.command("/ledger")
         tui.pump(1.2)
-        check("/ledger opens LEDGER EVIDENCE", "LEDGER EVIDENCE" in tui.text(), tui.dump()[-1200:])
+        check("/ledger opens the integrity view", "Workspace integrity" in tui.text(), tui.dump()[-1200:])
         check("/ledger panel counts match truth",
               ("%d entries" % entries) in tui.text(), tui.dump()[-1200:])
         tui.send("\x1b")

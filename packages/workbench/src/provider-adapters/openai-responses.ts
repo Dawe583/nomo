@@ -3,6 +3,7 @@ import { ProviderRequestError, parseRetryAfter } from "../provider.ts";
 import { defaultHarnessSettings, type HarnessSettings } from "../harness-settings.ts";
 import type { ProviderAdapterConfig, ProviderClient } from "./types.ts";
 import { isBedrockMantleBaseUrl } from "./bedrock-mantle-config.ts";
+import { fetchWithIdleTimeout } from "./idle-timeout.ts";
 import { assertNoReasoningControl } from "./reasoning-control.ts";
 import type { ReasoningControl } from "./reasoning-control.ts";
 
@@ -173,13 +174,12 @@ class ResponsesAdapter implements ProviderClient {
       };
       if (this.protocol === "azure") headers["api-key"] = this.apiKey;
       else headers.authorization = `Bearer ${this.apiKey}`;
-      const response = await this.request(url, {
+      const response = await fetchWithIdleTimeout(this.request, url, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
-      });
+      }, signal, this.resolveSettings().providerRequestTimeoutMs);
       if (!response.ok) {
         const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
         await response.body?.cancel().catch(() => {});

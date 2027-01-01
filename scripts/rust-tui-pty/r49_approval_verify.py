@@ -233,6 +233,7 @@ class ForkTui:
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_DATA_DIR": str(self.directory / "data"),
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NOMO_TUI_RS_BIN": module.require_rust_binary(),
@@ -336,7 +337,7 @@ try:
     booted = wait_for(
         tui,
         lambda: "waiting for snapshot" not in tui.text()
-        and "i prompt" in tui.text()
+        and "Enter go" in tui.text()
         and "q quit" in tui.text(),
         30, "the default client to paint its header",
     )

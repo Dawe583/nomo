@@ -53,6 +53,7 @@ class ForkTui:
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             "NVIDIA_API_KEY": "local-fixture-credential",
@@ -154,7 +155,14 @@ try:
     tui.pump(0.3)
     tui.type("go")
     tui.send("\r")
-    tui.pump(2.0)
+    # Read the strip once the run has finished: a busy run owns the first
+    # segment and the chip columns move under the click.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "idle fixture-model" in tui.text():
+            break
+    tui.pump(0.5)
 
     row = strip_row_index(tui)
     line = tui.row_text(row)

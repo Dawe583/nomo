@@ -12552,6 +12552,7 @@ export const TUI_COMMANDS = [
   ["/retry", "Retry with confirmation"],
   ["/tools", "Search tools and inspect schemas"],
   ["/expand", "Toggle full tool output"],
+  ["/connect", "Show provider setup and the sources you can connect"],
   ["/connect opencode:zen", "Connect OpenCode Zen from local auth"],
   ["/connect omp:nvidia", "Connect NVIDIA NIM from the local OMP auth store"],
   [

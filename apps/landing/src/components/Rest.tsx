@@ -67,7 +67,7 @@ function Picture({ id }: { id: string }) {
 export function Spine() {
   const span = ["lg:col-span-7", "lg:col-span-5", "lg:col-span-5", "lg:col-span-7"];
   return (
-    <section id="what" className="py-24 sm:py-32">
+    <section id="what" className="py-16 sm:py-32">
       <div className="wrap">
         <Heading icon={ShieldCheck} label="Architecture" title={`${PILLARS_COPY.title}.`} sub={PILLARS_COPY.subtitle} />
         <div className="mt-14 grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -89,7 +89,7 @@ export function Spine() {
 
 export function Audience() {
   return (
-    <section className="border-t border-border py-24">
+    <section className="border-t border-border py-16 sm:py-24">
       <div className="wrap">
         <Heading icon={UsersThree} label="Who it is for" title={`${AUDIENCE_COPY.title}.`} />
         <ul className="mt-12">
@@ -120,7 +120,7 @@ export function Surfaces() {
   const [open, setOpen] = useState(0);
   const logos = [siRust, siTypescript, siApple];
   return (
-    <section id="surfaces" className="border-t border-border py-24 sm:py-32">
+    <section id="surfaces" className="border-t border-border py-16 sm:py-32">
       <div className="wrap">
         <Heading icon={DevicesIcon} label="Surfaces" title="Approve from where you work." sub={SURFACES_COPY.subtitle} />
         <div className="mt-12 flex flex-col gap-3 lg:h-[24rem] lg:flex-row">
@@ -160,18 +160,18 @@ export const copyText = (t: string) => navigator.clipboard.writeText(t).then(() 
 export function Install() {
   const [tab, setTab] = useState("sim");
   return (
-    <section id="install" className="border-t border-border py-24 sm:py-32">
+    <section id="install" className="border-t border-border py-16 sm:py-32">
       <div className="wrap grid grid-cols-1 gap-10 lg:grid-cols-[2fr_3fr]">
         <div>
           <Heading icon={DownloadSimple} label="Install" title="Run it from source." sub="Local beta from the public Apache-2.0 repository. No account and no cloud dependency." />
         </div>
         <Tabs.Root value={tab} onValueChange={setTab} className="min-w-0">
           <Window title={`~/nomo / ${INSTALL.find((t) => t.id === tab)!.label.toLowerCase()}`}
-            meta={<button type="button" onClick={() => copyText(INSTALL.find((t) => t.id === tab)!.cmd)} className="flex cursor-pointer items-center gap-1.5 hover:text-white"><Copy size={14} />Copy</button>}
+            meta={<button type="button" onClick={() => copyText(INSTALL.find((t) => t.id === tab)!.cmd)} className="flex cursor-pointer items-center gap-1.5 hover:text-white max-sm:hidden"><Copy size={14} />Copy</button>}
             status={<span className="leading-5">{INSTALL.find((t) => t.id === tab)!.note}</span>}>
-            <Tabs.List className="flex overflow-x-auto border-b border-white/10 font-mono text-xs">
+            <Tabs.List className="flex flex-wrap border-b border-white/10 font-mono text-xs sm:flex-nowrap sm:overflow-x-auto">
               {INSTALL.map((t) => (
-                <Tabs.Trigger key={t.id} value={t.id} className="relative shrink-0 cursor-pointer border-r border-white/10 px-4 py-3 text-neutral-500 hover:text-neutral-200 data-[state=active]:bg-white/[0.05] data-[state=active]:text-white">
+                <Tabs.Trigger key={t.id} value={t.id} className="relative min-h-11 flex-auto cursor-pointer border-r border-white/10 px-4 py-3 max-sm:border-b sm:flex-none sm:shrink-0 text-neutral-500 hover:text-neutral-200 data-[state=active]:bg-white/[0.05] data-[state=active]:text-white">
                   {t.label}
                   {tab === t.id && <motion.span layoutId="ins" className="absolute inset-x-0 top-0 h-0.5 bg-[#ff705e]" />}
                 </Tabs.Trigger>
@@ -182,6 +182,9 @@ export function Install() {
                 <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}><Code code={t.cmd} prompt /></motion.div>
               </Tabs.Content>
             ))}
+            <div className="px-3 pb-3 sm:hidden">
+              <button type="button" onClick={() => copyText(INSTALL.find((t) => t.id === tab)!.cmd)} className="flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-white/15 font-mono text-sm text-neutral-200"><Copy size={16} />Copy commands</button>
+            </div>
           </Window>
         </Tabs.Root>
       </div>
@@ -191,7 +194,7 @@ export function Install() {
 
 export function Faq() {
   return (
-    <section id="faq" className="border-t border-border py-24 sm:py-32">
+    <section id="faq" className="border-t border-border py-16 sm:py-32">
       <div className="wrap grid gap-10 lg:grid-cols-[2fr_3fr]">
         <div><Heading icon={Info} label="FAQ" title="The limits, plainly." /></div>
         <Accordion.Root type="single" collapsible>

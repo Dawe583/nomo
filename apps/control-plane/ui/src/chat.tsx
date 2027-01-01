@@ -95,7 +95,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
           {t("Stáhnout", "Download")}
         </button>
       </div>
-      <pre ref={ref} style={{ whiteSpace: wrap ? "pre-wrap" : "pre" }}>
+      <pre ref={ref} tabIndex={0} style={{ whiteSpace: wrap ? "pre-wrap" : "pre" }}>
         {highlight ? (
           <code dangerouslySetInnerHTML={{ __html: highlight }} />
         ) : (
@@ -1217,7 +1217,6 @@ export function Chat({
             aria-label={t("Zpráva", "Message")}
             aria-autocomplete="list"
             aria-controls={commandOpen ? "nomo-command-list" : undefined}
-            aria-expanded={commandOpen}
             aria-activedescendant={
               commandOpen && commandItems.length
                 ? `nomo-command-${activeCommand}`
@@ -1399,10 +1398,15 @@ export function Chat({
                 type="button"
                 disabled={!!id}
                 onClick={() => setPicker(true)}
-                aria-label={t(
-                  "Vybrat model pro novou konverzaci",
-                  "Choose a model for a new conversation",
-                )}
+                aria-label={[
+                  session?.model || model,
+                  t(
+                    "Vybrat model pro novou konverzaci",
+                    "Choose a model for a new conversation",
+                  ),
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
               >
                 {(session?.model || model) ||
                   t("Vybrat model", "Choose a model")}

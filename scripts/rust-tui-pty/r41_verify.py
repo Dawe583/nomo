@@ -61,6 +61,7 @@ class ForkTui:
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
@@ -159,7 +160,7 @@ try:
         # only once the transcript holds activity.
         if (
             "waiting for snapshot" not in tui.text()
-            and "no active session" in tui.text()
+            and "no-session" in tui.text()
             and "Start a conversation" in tui.text()
         ):
             booted = True

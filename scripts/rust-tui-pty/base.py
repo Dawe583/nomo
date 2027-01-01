@@ -760,6 +760,7 @@ class Tui:
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_TUI_RS_BIN": require_rust_binary(),
             "NOMO_FIXTURE_MODE": mode,
             "NOMO_FIXTURE_STATE": str(self.state_path),
@@ -1402,6 +1403,7 @@ process.stdout.write = (...args) => {
         "TERM": "xterm-256color",
         "NO_COLOR": "1",
         "NOMO_TUI_MOTION": "0",
+        "NOMO_TUI_TYPE_TO_COMPOSE": "0",
         "NOMO_TUI_RS_BIN": require_rust_binary(),
         "NOMO_TEST_EXIT": "1" if termination == "exit" else "",
     }
@@ -1497,6 +1499,7 @@ def scenario_double_ctrl_c():
         "TERM": "xterm-256color",
         "NO_COLOR": "1",
         "NOMO_TUI_MOTION": "0",
+        "NOMO_TUI_TYPE_TO_COMPOSE": "0",
     }
     process = subprocess.Popen(
         ["node", "packages/cli/bin/nomo.mjs", "tui"],

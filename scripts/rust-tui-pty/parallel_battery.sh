@@ -28,7 +28,13 @@ STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nomo-battery-XXXXXX")"
 
 FAIL=0
 PIDS=""
-CONCURRENCY=4
+CONCURRENCY="${BATTERY_CONCURRENCY:-4}"
+
+# BATTERY_SHARD="2/4" runs every fourth driver starting at the second, so a
+# hosted runner can split the battery across jobs. The gates run in shard 1.
+SHARD="${BATTERY_SHARD:-1/1}"
+SHARD_INDEX="${SHARD%/*}"
+SHARD_COUNT="${SHARD#*/}"
 
 # The drivers must exec the binary built from this checkout, never a stale
 # artifact in the repository target directory. Cargo therefore uses an
@@ -55,6 +61,7 @@ spawn_driver() {
   driver="$1"
   name=$(basename "$driver" .py)
   (
+    started=$(date +%s)
     # One retry per driver: the failure mode under parallel load is the
     # PTY master dying mid-write (EIO) when the machine saturates, a
     # harness-level flake rather than an assertion failure - measured
@@ -70,13 +77,21 @@ spawn_driver() {
     else
       echo "FAIL $name (see $STATE_DIR/$name.log and -retry.log)" > "$STATE_DIR"/"$name".verdict
     fi
+    # Printed as each driver ends, so a job that is cut off still says where
+    # the time went.
+    echo "done in $(($(date +%s) - started))s: $(cat "$STATE_DIR"/"$name".verdict)"
   ) &
   PIDS="$PIDS $!"
 }
 
 
 ACTIVE=0
+NUMBER=0
 for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_verify.py; do
+  NUMBER=$((NUMBER + 1))
+  if [ $(((NUMBER - 1) % SHARD_COUNT)) -ne $((SHARD_INDEX - 1)) ]; then
+    continue
+  fi
   spawn_driver "$driver"
   ACTIVE=$((ACTIVE + 1))
   if [ "$ACTIVE" -ge "$CONCURRENCY" ]; then
@@ -89,6 +104,7 @@ done
 
 # Gates run concurrently with the drivers: cargo test and the transport
 # test are independent of the PTY chains.
+if [ "$SHARD_INDEX" -eq 1 ]; then
 (
   if (cd packages/tui-rs && cargo test --offline --locked > "$STATE_DIR"/cargo.log 2>&1); then
     echo "PASS cargo" > "$STATE_DIR"/gate-cargo.verdict
@@ -105,6 +121,7 @@ PIDS="$PIDS $!"
   fi
 ) &
 PIDS="$PIDS $!"
+fi
 
 if node scripts/src/work-graph-check.mjs > "$STATE_DIR"/graph.log 2>&1; then
   tail -1 "$STATE_DIR"/graph.log

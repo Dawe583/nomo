@@ -4222,3 +4222,7 @@ test("the usage, ledger and approvals panels hold five terminal sizes", async (t
   assert.match(ledger, /VERIFICATION · \d+ · chain check/);
   assert.match(ledger, /LEARNED FROM THE CHAIN · \d+ · derived, not evidence/);
 });
+
+test("Enter on a bare /connect runs the setup guide, not the first source", () => {
+  assert.equal(commandSuggestions("/connect")[0]![0], "/connect");
+});

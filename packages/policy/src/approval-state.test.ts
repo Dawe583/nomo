@@ -264,6 +264,25 @@ describe("approval state directory, Windows DACL rule", () => {
   );
 
   test(
+    "an OWNER RIGHTS entry is removed by the write path despite the space in its name",
+    { skip: skipWindows },
+    (t) => {
+      const dir = temporary(t, "owner-rights-real");
+      // Directories made by Python 3.12.4+ tempfile carry this entry.
+      icacls(dir, ["/grant", "*S-1-3-4:(OI)(CI)F"]);
+      assert.match(icacls(dir), /OWNER RIGHTS/);
+
+      const broker = new ApprovalBroker({ stateDir: dir });
+      try {
+        assert.equal(broker.stateDirectoryCheck?.outcome, "owner-only");
+        assert.doesNotMatch(icacls(dir), /OWNER RIGHTS/);
+      } finally {
+        broker.close();
+      }
+    },
+  );
+
+  test(
     "inspection of a real DACL that is not owner only changes nothing and says so",
     { skip: skipWindows },
     (t) => {

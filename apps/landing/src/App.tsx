@@ -10,6 +10,7 @@ import { Backdrop } from "./components/Backdrop";
 import { Facts } from "./components/Facts";
 import { Console } from "./components/Console";
 import { GateArt } from "./components/GateArt";
+import { Learning } from "./components/Learning";
 import { Product } from "./components/Product";
 import { Classes, Pipeline } from "./components/Story";
 import { Compare, Terminal } from "./components/Proof";
@@ -25,9 +26,14 @@ const TICKER = [
 export default function App() {
   const [dark, setDark] = useState(true);
   const reduce = useReducedMotion();
-  useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
   useEffect(() => {
-    if (reduce) return;
+    document.documentElement.classList.toggle("dark", dark);
+    // The phone's status bar and toolbar follow the theme.
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0b0b0c" : "#f7f7f5");
+  }, [dark]);
+  useEffect(() => {
+    // Touch screens keep their own scrolling.
+    if (reduce || matchMedia("(pointer: coarse)").matches) return;
     const lenis = new Lenis({ autoRaf: true, anchors: { offset: -64 } });
     return () => lenis.destroy();
   }, [reduce]);
@@ -41,9 +47,9 @@ export default function App() {
         <main id="main" className="relative z-[1]">
           <section className="relative overflow-hidden">
             <div className="gridlines pointer-events-none absolute inset-0 opacity-50" aria-hidden="true" />
-            <div className="wrap relative grid grid-cols-1 items-center gap-12 py-14 lg:min-h-[calc(100dvh-10rem)] lg:grid-cols-[6fr_6fr] xl:grid-cols-[13fr_11fr] lg:py-16">
+            <div className="wrap relative grid grid-cols-1 items-center gap-10 py-10 sm:gap-12 sm:py-14 lg:min-h-[calc(100dvh-10rem)] lg:grid-cols-[6fr_6fr] xl:grid-cols-[13fr_11fr] lg:py-16">
               <div className="min-w-0">
-                <h1 className="display text-[3.4rem] sm:text-7xl xl:text-[5.6rem]">
+                <h1 className="display text-[clamp(2.6rem,13.5vw,3.4rem)] sm:text-7xl xl:text-[5.6rem]">
                   {"Decide which AI writes go through.".split(" ").map((word, k) => (
                     <span key={k}>
                       <motion.span className="inline-block" initial={{ opacity: 0, y: "0.5em", filter: "blur(12px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} transition={{ delay: 0.08 * k, duration: 0.6, ease: [0.2, 0.7, 0.2, 1] }}>{word}</motion.span>{" "}
@@ -51,9 +57,9 @@ export default function App() {
                   ))}
                 </h1>
                 <Reveal delay={0.4}><p className="mt-7 max-w-md text-lg leading-relaxed text-muted-foreground">NOMO checks MCP tool calls before they reach your systems. Risky writes wait for your approval.</p></Reveal>
-                <Reveal delay={0.55} className="mt-9 flex flex-wrap items-center gap-3">
-                  <button type="button" onClick={() => jump("install")} className="btn-solid group inline-flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-md bg-primary px-6 py-3.5 font-semibold text-primary-foreground">{HERO_COPY.primaryCta}<ArrowRight weight="bold" className="transition-transform group-hover:translate-x-1" /></button>
-                  <a href={SITE_LINKS.github} target="_blank" rel="noreferrer" className="lift inline-flex items-center gap-2 rounded-md border border-border bg-background/70 px-6 py-3.5 font-medium"><GithubLogo size={20} weight="fill" />GitHub</a>
+                <Reveal delay={0.55} className="mt-8 flex flex-col gap-3 sm:mt-9 sm:flex-row sm:flex-wrap sm:items-center">
+                  <button type="button" onClick={() => jump("install")} className="btn-solid group inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary px-6 py-3.5 font-semibold text-primary-foreground">{HERO_COPY.primaryCta}<ArrowRight weight="bold" className="transition-transform group-hover:translate-x-1" /></button>
+                  <a href={SITE_LINKS.github} target="_blank" rel="noreferrer" className="lift inline-flex items-center justify-center gap-2 rounded-md border border-border bg-background/70 px-6 py-3.5 font-medium"><GithubLogo size={20} weight="fill" />GitHub</a>
                 </Reveal>
               </div>
               <div className="min-w-0"><Console /></div>
@@ -70,7 +76,7 @@ export default function App() {
             <div className="relative">
               <GateField className="h-64 w-full text-muted-foreground sm:h-80" />
               <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-between px-4 font-mono text-xs text-muted-foreground"><span className="bg-background px-2">agent</span><span className="bg-background px-2 text-foreground">NOMO</span><span className="bg-background px-2">your systems</span></div>
-              <p className="pointer-events-none absolute bottom-2 right-4 bg-background px-2 font-mono text-[10px] text-muted-foreground">sample traffic</p>
+              <p className="pointer-events-none absolute bottom-2 right-4 bg-background px-2 font-mono text-xs text-muted-foreground sm:text-[10px]">sample traffic</p>
             </div>
             <div className="border-t border-border py-4 font-mono text-sm" aria-hidden="true">
               <Marquee play={!reduce} speed={38} autoFill>
@@ -84,6 +90,7 @@ export default function App() {
           <Classes />
           <Compare />
           <Terminal />
+          <Learning />
           <Surfaces />
           <Audience />
           <Install />
@@ -95,10 +102,10 @@ export default function App() {
               <img src="/art/ledger.webp" alt="" loading="lazy" className="size-full object-cover object-right max-md:opacity-60" />
             </picture>
             <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(90deg,#0b0b0c_20%,rgba(11,11,12,0.55)_55%,transparent)]" />
-            <div className="wrap relative py-32 sm:py-48">
+            <div className="wrap relative py-24 sm:py-48">
               <Reveal><h2 className="display max-w-xl text-4xl sm:text-7xl">Try to delete 41,883 rows.</h2></Reveal>
               <p className="mt-6 max-w-md text-muted-foreground">{CLOSING_CTA_COPY.subtitle}</p>
-              <div className="mt-9"><button type="button" onClick={() => jump("install")} className="btn-solid group inline-flex cursor-pointer items-center gap-3 rounded-md bg-primary px-6 py-3.5 font-semibold text-primary-foreground">{HERO_COPY.primaryCta}<ArrowRight weight="bold" className="transition-transform group-hover:translate-x-1" /></button></div>
+              <div className="mt-9"><button type="button" onClick={() => jump("install")} className="btn-solid group inline-flex cursor-pointer items-center justify-center gap-3 rounded-md max-sm:w-full bg-primary px-6 py-3.5 font-semibold text-primary-foreground">{HERO_COPY.primaryCta}<ArrowRight weight="bold" className="transition-transform group-hover:translate-x-1" /></button></div>
             </div>
           </section>
         </main>

@@ -64,6 +64,7 @@ class Tui:
             "HOME": str(self.directory),
             "TERM": "xterm-256color",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_DATA_DIR": str(self.directory / "data"),
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NVIDIA_API_KEY": "local-fixture-credential",
@@ -498,6 +499,7 @@ def run_direct(env_extra):
         "NOMO_DATA_DIR": str(directory),
         "TERM": "xterm-256color",
         "NOMO_TUI_MOTION": "0",
+        "NOMO_TUI_TYPE_TO_COMPOSE": "0",
     }
     env.update(env_extra)
     pid, fd = pty.fork()
